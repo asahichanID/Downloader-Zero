@@ -326,7 +326,7 @@ async function fetchTikTokWebHtmlData(targetUrl: string, awemeId: string): Promi
         : [];
 
       const cookieFreeGears = bitrateGears.filter((g) => g.isCookieFree);
-      const gearPool = cookieFreeGears.length > 0 ? cookieFreeGears : bitrateGears;
+      const gearPool = cookieFreeGears.length > 0 && !pageCookies ? cookieFreeGears : bitrateGears;
       const h264Gears = gearPool.filter((g) => g.isH264);
       const topH264 = h264Gears[0];
       const topAny = gearPool[0];
@@ -665,6 +665,31 @@ export async function getCachedOrFetchTikTokData(
     if (!skipTikwmInitially) {
       const tikwmRes = await tryTikWM();
       if (tikwmRes && (!failedUrl || (tikwmRes.hdplay !== failedUrl && tikwmRes.play !== failedUrl))) {
+        const hasDistinctHd =
+          Boolean(tikwmRes.hdplay) &&
+          tikwmRes.hdplay !== tikwmRes.play &&
+          (!failedUrl || tikwmRes.hdplay !== failedUrl);
+        if (hasDistinctHd || (Array.isArray(tikwmRes.images) && tikwmRes.images.length > 0)) {
+          return tikwmRes;
+        }
+        // TikWM lacks a distinct HD stream; probe Official Feed or Web HTML to upgrade hdplay if available
+        const upgradedOfficial = await tryOfficialFeed().catch(() => null);
+        if (upgradedOfficial?.hdplay && upgradedOfficial.hdplay !== upgradedOfficial.play) {
+          return upgradedOfficial;
+        }
+        const upgradedWeb = await fetchTikTokWebHtmlData(cleanedUrl, awemeId).catch(() => null);
+        if (upgradedWeb?.hdplay && upgradedWeb.hdplay !== upgradedWeb.play) {
+          storeCachedTikTokEntry(
+            [
+              upgradedWeb.id ? `id:${upgradedWeb.id}` : '',
+              awemeId ? `id:${awemeId}` : '',
+              `url:${cleanedUrl}`,
+              `url:${target}`
+            ],
+            upgradedWeb
+          );
+          return upgradedWeb;
+        }
         return tikwmRes;
       }
     }

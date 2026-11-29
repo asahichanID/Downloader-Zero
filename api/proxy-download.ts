@@ -204,6 +204,27 @@ const dashMuxCache = new Map<string, { buffer: Buffer; timestamp: number }>();
 const inFlightDashMux = new Map<string, Promise<Buffer>>();
 // Short-lived cache for target-resolution normalized MP4 streams
 const videoNormalizeCache = new Map<string, { buffer: Buffer; timestamp: number }>();
+const inFlightVideoNormalize = new Map<string, Promise<Buffer>>();
+const MAX_VIDEO_NORMALIZE_BYTES = 75 * 1024 * 1024;
+const storeBoundedCache = (
+  cache: Map<string, { buffer: Buffer; timestamp: number }>,
+  key: string,
+  buffer: Buffer,
+  ttlMs = 180000,
+  maxEntries = 6
+) => {
+  if (cache.size >= maxEntries) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey) cache.delete(oldestKey);
+  }
+  cache.set(key, { buffer, timestamp: Date.now() });
+  setTimeout(() => {
+    const entry = cache.get(key);
+    if (entry && Date.now() - entry.timestamp >= ttlMs - 500) {
+      cache.delete(key);
+    }
+  }, ttlMs);
+};
 // Per-host winning header strategy index so Range requests connect on the 1st try
 const winningStrategyByHost = new Map<string, number>();
 
@@ -214,8 +235,12 @@ function parseTargetShortSide(rawRes: string): number | null {
   if (r.includes('2k') || r.includes('1440') || r.includes('qhd')) return 1440;
   if (r.includes('1080') || r.includes('fhd')) return 1080;
   if (r.includes('720')) return 720;
+  if (r.includes('640')) return 640;
+  if (r.includes('540')) return 540;
   if (r.includes('480')) return 480;
   if (r.includes('360')) return 360;
+  if (r.includes('240')) return 240;
+  if (r.includes('144')) return 144;
   return null;
 }
 
@@ -225,7 +250,7 @@ async function ensureMp4TargetResolution(inputBuffer: Buffer, targetShortSide: n
   const tmpOutPath = path.join(os.tmpdir(), `dz_api_vres_out_${uid}.mp4`);
   const ffmpegBins = getFfmpegCandidates();
 
-  const probeVideoInfo = async (bin: string): Promise<{ fmtName: string; vcodec: string; width: number; height: number; hasAudio: boolean } | null> => {
+  const probeVideoInfo = async (bin: string): Promise<{ fmtName: string; vcodec: string; acodec: string; width: number; height: number; hasAudio: boolean } | null> => {
     return await new Promise((resolve) => {
       const fp = spawn(bin, ['-hide_banner', '-i', tmpInPath], { stdio: ['ignore', 'ignore', 'pipe'] });
       let infoText = '';
@@ -236,6 +261,7 @@ async function ensureMp4TargetResolution(inputBuffer: Buffer, targetShortSide: n
       fp.on('close', () => {
         const fmtMatch = infoText.match(/Input #0,\s*([a-zA-Z0-9_,]+),/i);
         const vidMatch = infoText.match(/Stream #\d+:\d+[^\n]*Video:\s*([a-zA-Z0-9_]+)[^\n]*?,\s*(\d{2,5})x(\d{2,5})/i);
+        const audMatch = infoText.match(/Stream #\d+:\d+[^\n]*Audio:\s*([a-zA-Z0-9_]+)/i);
         if (!vidMatch) {
           resolve(null);
           return;
@@ -243,9 +269,10 @@ async function ensureMp4TargetResolution(inputBuffer: Buffer, targetShortSide: n
         resolve({
           fmtName: fmtMatch?.[1]?.toLowerCase() || '',
           vcodec: vidMatch[1].toLowerCase(),
+          acodec: audMatch?.[1]?.toLowerCase() || '',
           width: Number(vidMatch[2]) || 0,
           height: Number(vidMatch[3]) || 0,
-          hasAudio: /Stream #\d+:\d+[^\n]*Audio:/i.test(infoText)
+          hasAudio: Boolean(audMatch)
         });
       });
     });
@@ -254,7 +281,7 @@ async function ensureMp4TargetResolution(inputBuffer: Buffer, targetShortSide: n
   try {
     fs.writeFileSync(tmpInPath, inputBuffer);
 
-    let probe: { fmtName: string; vcodec: string; width: number; height: number; hasAudio: boolean } | null = null;
+    let probe: { fmtName: string; vcodec: string; acodec: string; width: number; height: number; hasAudio: boolean } | null = null;
     for (const bin of ffmpegBins) {
       probe = await probeVideoInfo(bin);
       if (probe) break;
@@ -264,46 +291,90 @@ async function ensureMp4TargetResolution(inputBuffer: Buffer, targetShortSide: n
     const h = probe?.height || 0;
     const shortSide = w > 0 && h > 0 ? Math.min(w, h) : 0;
 
-    if (probe?.vcodec === 'h264' && shortSide > 0 && Math.abs(shortSide - targetShortSide) <= 16) {
-      if (probe.fmtName.includes('mp4') || probe.fmtName.includes('mov')) {
-        return inputBuffer;
-      }
+    if (
+      (probe?.vcodec === 'h264' || probe?.vcodec === 'hevc' || probe?.vcodec === 'av1') &&
+      shortSide > 0 &&
+      Math.abs(shortSide - targetShortSide) <= 16 &&
+      (probe.fmtName.includes('mp4') || probe.fmtName.includes('mov'))
+    ) {
+      return inputBuffer;
     }
 
     const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
+    const isUpscaling = shortSide > 0 && targetShortSide > shortSide;
+    const upscaleRatio = shortSide > 0 ? targetShortSide / shortSide : 1;
+    const casStrength = upscaleRatio >= 2.2 ? '0.32' : '0.28';
+
     let vfExpr: string;
     if (w > 0 && h > 0) {
       const targetW = w <= h ? even(targetShortSide) : even((w * targetShortSide) / h);
       const targetH = w <= h ? even((h * targetShortSide) / w) : even(targetShortSide);
-      vfExpr = `scale=${targetW}:${targetH}:flags=lanczos,setsar=1`;
+      vfExpr = isUpscaling
+        ? `scale=${targetW}:${targetH}:flags=lanczos,cas=strength=${casStrength},setsar=1`
+        : `scale=${targetW}:${targetH}:flags=lanczos,setsar=1`;
     } else {
-      vfExpr = `scale=-2:${even(targetShortSide)}:flags=lanczos,setsar=1`;
+      vfExpr = isUpscaling
+        ? `scale=-2:${even(targetShortSide)}:flags=lanczos,cas=strength=${casStrength},setsar=1`
+        : `scale=-2:${even(targetShortSide)}:flags=lanczos,setsar=1`;
     }
 
-    const runTranscode = (bin: string, includeAudio: boolean) =>
+    const preset = targetShortSide >= 1440 ? 'ultrafast' : 'veryfast';
+    const crf = targetShortSide >= 2160 ? '22' : (targetShortSide >= 1440 ? '21' : (isUpscaling ? '19' : '20'));
+    const rateCapArgs =
+      targetShortSide >= 2160
+        ? ['-maxrate', '16M', '-bufsize', '32M']
+        : targetShortSide >= 1440
+          ? ['-maxrate', '10M', '-bufsize', '20M']
+          : [];
+
+    const runTranscode = (bin: string, audioMode: 'copy' | 'aac' | 'none') =>
       new Promise<Buffer>((resolve, reject) => {
+        const audioArgs =
+          audioMode === 'copy'
+            ? ['-map', '0:a:0', '-c:a', 'copy']
+            : audioMode === 'aac'
+              ? ['-map', '0:a:0', '-c:a', 'aac', '-b:a', '192k']
+              : ['-an'];
         const args = [
-          '-y', '-i', tmpInPath,
+          '-y', '-threads', '0', '-i', tmpInPath,
           '-map', '0:v:0',
-          ...(includeAudio ? ['-map', '0:a:0', '-c:a', 'aac', '-b:a', '192k'] : ['-an']),
+          ...audioArgs,
           '-vf', vfExpr,
           '-c:v', 'libx264',
-          '-preset', 'veryfast',
-          '-crf', '19',
+          '-preset', preset,
+          '-crf', crf,
+          ...rateCapArgs,
           '-pix_fmt', 'yuv420p',
           '-profile:v', 'high',
-          '-level:v', '4.1',
+          ...(targetShortSide <= 1080 ? ['-level:v', '4.1'] : []),
           '-movflags', '+faststart',
           '-f', 'mp4',
           tmpOutPath
         ];
         const ff = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
         let errText = '';
+        let settled = false;
+        const killTimer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            try { ff.kill('SIGKILL'); } catch {}
+            reject(new Error('ffmpeg video scale timed out'));
+          }
+        }, 52000);
         ff.stderr.on('data', (chunk: Buffer) => {
           if (errText.length < 1000) errText += chunk.toString('utf8');
         });
-        ff.on('error', (err) => reject(err));
+        ff.on('error', (err) => {
+          clearTimeout(killTimer);
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        });
         ff.on('close', (code) => {
+          clearTimeout(killTimer);
+          if (settled) return;
+          settled = true;
           if (code === 0 && fs.existsSync(tmpOutPath)) {
             const out = fs.readFileSync(tmpOutPath);
             if (out.length > 0) {
@@ -315,18 +386,17 @@ async function ensureMp4TargetResolution(inputBuffer: Buffer, targetShortSide: n
         });
       });
 
-    const tryAudioFirst = probe ? probe.hasAudio : true;
+    const audioModes: Array<'copy' | 'aac' | 'none'> = !probe || probe.hasAudio
+      ? (probe?.acodec === 'aac' ? ['copy', 'aac', 'none'] : ['aac', 'none'])
+      : ['none'];
+
     for (const bin of ffmpegBins) {
-      try {
-        return await runTranscode(bin, tryAudioFirst);
-      } catch (err: any) {
-        if (err?.code === 'ENOENT' || err?.code === 'EACCES') continue;
-        if (tryAudioFirst) {
-          try {
-            return await runTranscode(bin, false);
-          } catch {}
+      for (const mode of audioModes) {
+        try {
+          return await runTranscode(bin, mode);
+        } catch (err: any) {
+          if (err?.code === 'ENOENT' || err?.code === 'EACCES') break;
         }
-        break;
       }
     }
 
@@ -840,6 +910,49 @@ export default async function handler(req: any, res: any) {
       rawResParam.toLowerCase() === 'original';
     const rawResHint = `${rawResParam} ${sanitizedFilename}`.toLowerCase();
     const isPrepareOnly = query.prepare === '1' || req.query?.prepare === '1' || query.prepare === 'true';
+    const explicitTargetShortSide = parseTargetShortSide(rawResParam);
+    const targetShortSide =
+      !isOriginalRequest && !wantsMp3OutputEarly && sanitizedFilename.toLowerCase().endsWith('.mp4')
+        ? (explicitTargetShortSide ?? (!rawResParam ? parseTargetShortSide(sanitizedFilename) : null))
+        : null;
+
+    const sendMp4BufferResponse = (mp4Buffer: Buffer, resolvedShortSide?: number | null) => {
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader(
+        'Content-Disposition',
+        isInline
+          ? `inline; filename="${sanitizedFilename}"`
+          : `attachment; filename="${sanitizedFilename}"; filename*=UTF-8''${encodeURIComponent(sanitizedFilename)}`
+      );
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length, Content-Type, Content-Range, Accept-Ranges, X-Resolved-Resolution');
+      res.setHeader('Cache-Control', isInline ? 'private, max-age=300' : 'no-store, no-cache, must-revalidate, private');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (resolvedShortSide) {
+        res.setHeader('X-Resolved-Resolution', `${resolvedShortSide}p`);
+      }
+
+      if (rangeHeader) {
+        const totalLen = mp4Buffer.length;
+        const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
+        if (match) {
+          const start = match[1] ? parseInt(match[1], 10) : 0;
+          const end = match[2] ? Math.min(parseInt(match[2], 10), totalLen - 1) : totalLen - 1;
+          if (!isNaN(start) && !isNaN(end) && start <= end && start < totalLen) {
+            const sliced = mp4Buffer.subarray(start, end + 1);
+            res.status(206);
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${totalLen}`);
+            res.setHeader('Content-Length', sliced.length);
+            res.send(sliced);
+            return;
+          }
+        }
+      }
+
+      res.setHeader('Content-Length', mp4Buffer.length);
+      res.send(mp4Buffer);
+    };
 
     const tryReResolveFreshUrl = async (failedUrl: string = targetUrl): Promise<{ url: string; dashAudioUrl?: string } | null> => {
       if (!sourceUrl || !/^https?:\/\//i.test(sourceUrl)) return null;
@@ -975,7 +1088,8 @@ export default async function handler(req: any, res: any) {
 
     const isCmfvVideo = /\.cmfv(\?|$)/i.test(targetUrl);
     if ((audioUrl || isCmfvVideo) && !wantsMp3OutputEarly) {
-      const muxKey = `${targetUrl}::${audioUrl || 'silent'}::orig`;
+      const muxResSuffix = !isInline && targetShortSide ? `${targetShortSide}p` : 'orig';
+      const muxKey = `${targetUrl}::${audioUrl || 'silent'}::${muxResSuffix}`;
       let muxedMp4: Buffer | null = dashMuxCache.get(muxKey)?.buffer || null;
 
       if (!muxedMp4) {
@@ -1021,11 +1135,11 @@ export default async function handler(req: any, res: any) {
               ]);
             }
 
-            const resultBuf = await muxVideoAndAudioToMp4(vidBuf, audBuf);
-            dashMuxCache.set(muxKey, { buffer: resultBuf, timestamp: Date.now() });
-            setTimeout(() => {
-              dashMuxCache.delete(muxKey);
-            }, 180000);
+            let resultBuf = await muxVideoAndAudioToMp4(vidBuf, audBuf);
+            if (!isInline && targetShortSide && resultBuf.length <= MAX_VIDEO_NORMALIZE_BYTES) {
+              resultBuf = await ensureMp4TargetResolution(resultBuf, targetShortSide);
+            }
+            storeBoundedCache(dashMuxCache, muxKey, resultBuf, 180000, 6);
             return resultBuf;
           })().finally(() => {
             inFlightDashMux.delete(muxKey);
@@ -1047,43 +1161,19 @@ export default async function handler(req: any, res: any) {
         return;
       }
 
-      res.setHeader('Content-Type', 'video/mp4');
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader(
-        'Content-Disposition',
-        isInline
-          ? `inline; filename="${sanitizedFilename}"`
-          : `attachment; filename="${sanitizedFilename}"; filename*=UTF-8''${encodeURIComponent(sanitizedFilename)}`
-      );
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length, Content-Type, Content-Range, Accept-Ranges');
-      res.setHeader('Cache-Control', isInline ? 'private, max-age=300' : 'no-store, no-cache, must-revalidate, private');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-
-      if (rangeHeader) {
-        const totalLen = muxedMp4.length;
-        const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
-        if (match) {
-          const start = match[1] ? parseInt(match[1], 10) : 0;
-          const end = match[2] ? Math.min(parseInt(match[2], 10), totalLen - 1) : totalLen - 1;
-          if (!isNaN(start) && !isNaN(end) && start <= end && start < totalLen) {
-            const sliced = muxedMp4.subarray(start, end + 1);
-            res.status(206);
-            res.setHeader('Content-Range', `bytes ${start}-${end}/${totalLen}`);
-            res.setHeader('Content-Length', sliced.length);
-            res.send(sliced);
-            return;
-          }
-        }
-      }
-
-      res.setHeader('Content-Length', muxedMp4.length);
-      res.send(muxedMp4);
+      sendMp4BufferResponse(muxedMp4, !isInline ? targetShortSide : null);
       return;
     }
 
-    // Stream native MP4 directly via high-speed zero-copy HTTP Range pass-through without slow CPU re-encoding
-    void [parseTargetShortSide, ensureMp4TargetResolution, videoNormalizeCache];
+    // If normalized target-resolution MP4 is already cached (from download or prior request), serve immediately with Range
+    const normCacheKey = targetShortSide ? `${targetUrl}::${targetShortSide}` : '';
+    if (normCacheKey && !isPrepareOnly) {
+      const cachedNorm = videoNormalizeCache.get(normCacheKey)?.buffer;
+      if (cachedNorm) {
+        sendMp4BufferResponse(cachedNorm, targetShortSide);
+        return;
+      }
+    }
 
     // Fast non-destructive Original prepare probe (HEAD + lightweight Range: bytes=0-1023 fallback)
     if (isPrepareOnly && !wantsMp3OutputEarly) {
@@ -1206,7 +1296,7 @@ export default async function handler(req: any, res: any) {
         if (clientAborted) return null;
         try {
           const reqHeaders: Record<string, string> = { ...cfg.headers };
-          if (rangeHeader && !wantsMp3OutputEarly) {
+          if (rangeHeader && !wantsMp3OutputEarly && (isInline || !targetShortSide)) {
             reqHeaders['Range'] = rangeHeader;
           }
           const timeoutMs = attemptIdx === 0 ? 15000 : 8000;
@@ -1383,6 +1473,66 @@ export default async function handler(req: any, res: any) {
       return;
     }
 
+    const rawUpstreamLen = remoteRes.headers.get('content-length');
+    const contentEncoding = remoteRes.headers.get('content-encoding');
+    const upstreamLenNum = rawUpstreamLen && !contentEncoding && !isNaN(Number(rawUpstreamLen)) ? Number(rawUpstreamLen) : 0;
+
+    // Enforce exact requested target resolution on downloaded MP4 files (skip inline preview for instant Range streaming)
+    let prebufferedOverflowChunks: Buffer[] | null = null;
+    const isNonVideoExtension = /\.(jpg|jpeg|png|webp|zip|gif|mp3|m4a)$/i.test(sanitizedFilename);
+    if (!wantsMp3Output && !isNonVideoExtension && !isInline && targetShortSide && (upstreamLenNum === 0 || upstreamLenNum <= MAX_VIDEO_NORMALIZE_BYTES)) {
+      const effNormKey = `${targetUrl}::${targetShortSide}`;
+      let normalizedBuffer: Buffer | null = videoNormalizeCache.get(effNormKey)?.buffer || null;
+
+      if (!normalizedBuffer) {
+        let totalReadBytes = firstChunk.length;
+        const chunks: Buffer[] = [Buffer.from(firstChunk)];
+        let exceededLimit = totalReadBytes > MAX_VIDEO_NORMALIZE_BYTES;
+
+        while (!exceededLimit) {
+          const { done, value } = await reader.read();
+          if (done || clientAborted) break;
+          if (value && value.length > 0) {
+            totalReadBytes += value.length;
+            chunks.push(Buffer.from(value));
+            if (totalReadBytes > MAX_VIDEO_NORMALIZE_BYTES) {
+              exceededLimit = true;
+              break;
+            }
+          }
+        }
+
+        if (clientAborted) {
+          try { await reader.cancel(); } catch {}
+          return;
+        }
+
+        if (exceededLimit) {
+          prebufferedOverflowChunks = chunks;
+        } else {
+          const rawVideoBuffer = Buffer.concat(chunks);
+          let pendingNorm = inFlightVideoNormalize.get(effNormKey);
+          if (!pendingNorm) {
+            pendingNorm = (async () => {
+              const processed = await ensureMp4TargetResolution(rawVideoBuffer, targetShortSide);
+              storeBoundedCache(videoNormalizeCache, effNormKey, processed, 180000, 6);
+              return processed;
+            })().finally(() => {
+              inFlightVideoNormalize.delete(effNormKey);
+            });
+            inFlightVideoNormalize.set(effNormKey, pendingNorm);
+          }
+          normalizedBuffer = await pendingNorm;
+          sendMp4BufferResponse(normalizedBuffer, targetShortSide);
+          return;
+        }
+      } else {
+        try { void reader.cancel(); } catch {}
+        sendMp4BufferResponse(normalizedBuffer, targetShortSide);
+        return;
+      }
+    }
+
     // Determine proper MIME type instead of generic octet-stream
     let mimeType = 'application/octet-stream';
     if (sanitizedFilename.endsWith('.mp4')) mimeType = 'video/mp4';
@@ -1391,10 +1541,6 @@ export default async function handler(req: any, res: any) {
     else if (sanitizedFilename.endsWith('.png')) mimeType = 'image/png';
     else if (sanitizedFilename.endsWith('.zip')) mimeType = 'application/zip';
     else if (rawContentType && !rawContentType.includes('text/')) mimeType = rawContentType;
-
-    const rawUpstreamLen = remoteRes.headers.get('content-length');
-    const contentEncoding = remoteRes.headers.get('content-encoding');
-    const upstreamLenNum = rawUpstreamLen && !contentEncoding && !isNaN(Number(rawUpstreamLen)) ? Number(rawUpstreamLen) : 0;
 
     let skipBytesRemaining = 0;
     let limitOutputBytes: number | null = null;
@@ -1485,7 +1631,15 @@ export default async function handler(req: any, res: any) {
       return limitOutputBytes === null || limitOutputBytes > 0;
     };
 
-    const keepReading = await writeStreamSlice(firstChunk);
+    let keepReading = true;
+    if (prebufferedOverflowChunks) {
+      for (const bufChunk of prebufferedOverflowChunks) {
+        keepReading = await writeStreamSlice(bufChunk);
+        if (!keepReading || clientAborted) break;
+      }
+    } else {
+      keepReading = await writeStreamSlice(firstChunk);
+    }
     if (keepReading && !clientAborted) {
       while (true) {
         const { done, value } = await reader.read();
