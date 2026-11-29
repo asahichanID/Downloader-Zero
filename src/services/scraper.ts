@@ -483,18 +483,20 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
       if (j720?.data?.url) direct720Url = j720.data.url;
       if (jAudio?.data?.url) directAudioUrl = jAudio.data.url;
 
-      // If 720p was unavailable on this video, cascade to 480p and 360p
-      if (!direct720Url) {
+      const isQuotaOrKeyFailure = /apikey|limit|quota|expired|invalid|unauthorized/i.test(lastNeoxrError);
+
+      // If 720p was unavailable on this video (and not a quota/key error), cascade to 480p and 360p
+      if (!direct720Url && !isQuotaOrKeyFailure) {
         const j480 = await queryNeoxrYouTube(candidateUrl, 'video', '480p');
         if (j480?.data?.url) {
           direct480Url = j480.data.url;
-        } else {
+        } else if (!/apikey|limit|quota|expired|invalid|unauthorized/i.test(lastNeoxrError)) {
           const j360 = await queryNeoxrYouTube(candidateUrl, 'video', '360p');
           if (j360?.data?.url) direct360Url = j360.data.url;
         }
       }
 
-      if (direct720Url || direct480Url || direct360Url || directAudioUrl) {
+      if (direct720Url || direct480Url || direct360Url || directAudioUrl || isQuotaOrKeyFailure) {
         break;
       }
     }

@@ -343,6 +343,280 @@ async function decryptSaveTubePayload(base64Payload: string): Promise<SaveTubeIn
   return JSON.parse(jsonStr) as SaveTubeInfo;
 }
 
+let saveTubeCooldownUntil = 0;
+const cnvInfoCache = new Map<string, { title: string; expiresAt: number }>();
+const cliptoInfoCache = new Map<string, { info: CliptoYouTubeInfo; expiresAt: number }>();
+
+interface CliptoMediaItem {
+  type?: string;
+  quality?: string;
+  width?: number;
+  height?: number;
+  extension?: string;
+  is_audio?: boolean;
+  url?: string;
+}
+
+interface CliptoYouTubeInfo {
+  success?: boolean;
+  title?: string;
+  author?: string;
+  thumbnail?: string;
+  duration?: number;
+  medias?: CliptoMediaItem[];
+}
+
+const CNV_HEADERS: Record<string, string> = {
+  'Content-Type': 'application/json',
+  'Accept': '*/*',
+  'Accept-Language': 'en-US,en;q=0.9',
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+  'Origin': 'https://cnvmp3.com',
+  'Referer': 'https://cnvmp3.com/v55',
+  'Sec-Fetch-Dest': 'empty',
+  'Sec-Fetch-Mode': 'cors',
+  'Sec-Fetch-Site': 'same-origin'
+};
+
+function isPublicHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function encodeCnvDownloadLink(rawLink: string): string {
+  const trimmed = rawLink.trim();
+  const fileMarker = '?file=';
+  const idx = trimmed.indexOf(fileMarker);
+  if (idx !== -1) {
+    const prefix = trimmed.slice(0, idx + fileMarker.length);
+    const fileVal = trimmed.slice(idx + fileMarker.length);
+    const safeVal = encodeURI(fileVal)
+      .replace(/&/g, '%26')
+      .replace(/#/g, '%23')
+      .replace(/\+/g, '%2B');
+    return `${prefix}${safeVal}`;
+  }
+  return encodeURI(trimmed);
+}
+
+function sanitizeCnvTitle(title?: string): string {
+  const cleaned = String(title || '')
+    .replace(/[^a-zA-Z0-9 _-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60);
+  return cleaned || 'youtube_video';
+}
+
+async function fetchCnvVideoData(canonicalUrl: string, videoId: string, forceRefresh = false): Promise<{ title: string }> {
+  if (!forceRefresh && videoId) {
+    const cached = cnvInfoCache.get(videoId);
+    if (cached && Date.now() < cached.expiresAt) {
+      return { title: cached.title };
+    }
+  }
+
+  const res = await fetch('https://cnvmp3.com/get_video_data.php', {
+    method: 'POST',
+    headers: CNV_HEADERS,
+    body: JSON.stringify({ url: canonicalUrl, token: '1234' }),
+    signal: AbortSignal.timeout(9000)
+  });
+
+  if (!res.ok) {
+    throw new Error(`CNV YouTube info HTTP ${res.status}`);
+  }
+
+  const json = await res.json();
+  if (!json?.success || json?.error) {
+    throw new Error(json?.error || 'CNV YouTube tidak dapat memproses tautan ini.');
+  }
+
+  const title = typeof json.title === 'string' && json.title.trim() ? json.title.trim() : 'YouTube Video';
+  if (videoId) {
+    cnvInfoCache.set(videoId, { title, expiresAt: Date.now() + 10 * 60 * 1000 });
+  }
+  return { title };
+}
+
+async function fetchCliptoYouTubeInfo(canonicalUrl: string, videoId: string): Promise<CliptoYouTubeInfo | null> {
+  if (videoId) {
+    const cached = cliptoInfoCache.get(videoId);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.info;
+    }
+  }
+
+  try {
+    const res = await fetch('https://www.clipto.com/api/youtube', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+        'Origin': 'https://www.clipto.com',
+        'Referer': 'https://www.clipto.com/media-downloader/youtube-downloader'
+      },
+      body: JSON.stringify({ url: canonicalUrl }),
+      signal: AbortSignal.timeout(6500)
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as CliptoYouTubeInfo;
+    if (json?.success && Array.isArray(json.medias) && json.medias.length > 0) {
+      if (videoId) {
+        cliptoInfoCache.set(videoId, { info: json, expiresAt: Date.now() + 5 * 60 * 1000 });
+      }
+      return json;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function checkCnvDatabase(videoId: string, cnvQuality: number, formatValue: 0 | 1): Promise<string | null> {
+  if (!videoId) return null;
+  try {
+    const res = await fetch('https://cnvmp3.com/check_database.php', {
+      method: 'POST',
+      headers: CNV_HEADERS,
+      body: JSON.stringify({ youtube_id: videoId, quality: cnvQuality, formatValue }),
+      signal: AbortSignal.timeout(4500)
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    const rawPath = json?.data?.server_path;
+    if (!json?.error && typeof rawPath === 'string' && rawPath.startsWith('http')) {
+      const encoded = encodeCnvDownloadLink(rawPath);
+      return isPublicHttpUrl(encoded) ? encoded : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function callCnvConvert(
+  canonicalUrl: string,
+  cnvQuality: number,
+  cleanTitle: string,
+  formatValue: 0 | 1
+): Promise<string | null> {
+  try {
+    const res = await fetch('https://cnvmp3.com/download_video_ucep.php', {
+      method: 'POST',
+      headers: CNV_HEADERS,
+      body: JSON.stringify({
+        url: canonicalUrl,
+        quality: cnvQuality,
+        title: cleanTitle,
+        formatValue
+      }),
+      signal: AbortSignal.timeout(45000)
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (json?.error || !json?.success) return null;
+    const rawLink = json?.download_link;
+    if (typeof rawLink === 'string' && rawLink.startsWith('http')) {
+      const encoded = encodeCnvDownloadLink(rawLink);
+      return isPublicHttpUrl(encoded) ? encoded : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function mapKbpsToCnvAudioQuality(kbps: number): number {
+  if (kbps >= 320) return 0;
+  if (kbps >= 192) return 1; // 256 kbps in cnvmp3
+  if (kbps >= 112) return 4; // 128 kbps in cnvmp3
+  return 5; // 96 kbps in cnvmp3
+}
+
+async function resolveCnvmp3Download(
+  canonicalUrl: string,
+  videoId: string,
+  requestedHeight: number,
+  isAudio: boolean,
+  requestedKbps: number
+): Promise<{ downloadUrl: string; quality: string }> {
+  const { title } = await fetchCnvVideoData(canonicalUrl, videoId);
+  const cleanTitle = sanitizeCnvTitle(title);
+
+  if (isAudio) {
+    const primaryCode = mapKbpsToCnvAudioQuality(requestedKbps);
+    const audioCodes = primaryCode === 4 ? [4, 1, 0] : [primaryCode, 4, 1];
+    for (const code of audioCodes) {
+      const dbUrl = await checkCnvDatabase(videoId, code, 1);
+      if (dbUrl) {
+        return {
+          downloadUrl: dbUrl,
+          quality: `MP3 Audio (${requestedKbps || 128} kbps)`
+        };
+      }
+      const dlUrl = await callCnvConvert(canonicalUrl, code, cleanTitle, 1);
+      if (dlUrl) {
+        return {
+          downloadUrl: dlUrl,
+          quality: `MP3 Audio (${requestedKbps || 128} kbps)`
+        };
+      }
+    }
+    throw new Error('Server 2 YouTube: Gagal mengonversi audio MP3.');
+  }
+
+  // cnvmp3 natively supports 1080, 720, 480, 360, 240 (higher targets like 2K/4K fetch 1080p here and proxy-download encodes exact target height)
+  const clampedStart =
+    requestedHeight >= 1080 ? 1080 :
+    requestedHeight >= 720 ? 720 :
+    requestedHeight >= 480 ? 480 :
+    requestedHeight >= 360 ? 360 : 240;
+
+  const candidateQualities = [...new Set([clampedStart, 720, 480, 360])];
+
+  for (const q of candidateQualities) {
+    const dbUrl = await checkCnvDatabase(videoId, q, 0);
+    if (dbUrl) {
+      const meta = mapNumericQualityToMeta(q);
+      return {
+        downloadUrl: dbUrl,
+        quality: `${meta.res} MP4`
+      };
+    }
+    const dlUrl = await callCnvConvert(canonicalUrl, q, cleanTitle, 0);
+    if (dlUrl) {
+      const meta = mapNumericQualityToMeta(q);
+      return {
+        downloadUrl: dlUrl,
+        quality: `${meta.res} MP4`
+      };
+    }
+  }
+
+  throw new Error('Server 2 YouTube: Gagal menyiapkan stream video untuk resolusi ini.');
+}
+
 async function getSaveTubeCdnHost(forceRefresh = false): Promise<string> {
   if (!forceRefresh && cachedCdnHost && Date.now() < cachedCdnHost.expiresAt) {
     return cachedCdnHost.host;
@@ -353,7 +627,7 @@ async function getSaveTubeCdnHost(forceRefresh = false): Promise<string> {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
         'Accept': 'application/json'
       },
-      signal: AbortSignal.timeout(5000)
+      signal: AbortSignal.timeout(4000)
     });
     if (res.ok) {
       const data = await res.json();
@@ -378,6 +652,10 @@ async function fetchSaveTubeInfo(
   const forceRefresh = Boolean(options?.forceRefresh);
   const excludeCdnHost = (options?.excludeCdnHost || '').toLowerCase().trim();
 
+  if (!forceRefresh && Date.now() < saveTubeCooldownUntil) {
+    throw new Error('Server 2 SaveTube sedang cooldown.');
+  }
+
   if (forceRefresh && videoId) {
     infoCache.delete(videoId);
   } else {
@@ -392,12 +670,13 @@ async function fetchSaveTubeInfo(
     primaryCdn,
     ...FALLBACK_CDNS.filter((c) => c !== primaryCdn)
   ];
-  const cdnCandidates = excludeCdnHost
+  const cdnCandidates = (excludeCdnHost
     ? [
         ...rawCandidates.filter((c) => c.toLowerCase() !== excludeCdnHost),
         ...rawCandidates.filter((c) => c.toLowerCase() === excludeCdnHost)
-      ].slice(0, 3)
-    : rawCandidates.slice(0, 3);
+      ]
+    : rawCandidates
+  ).slice(0, 2);
 
   let lastErr = '';
   for (const cdn of cdnCandidates) {
@@ -411,7 +690,7 @@ async function fetchSaveTubeInfo(
           'Origin': 'https://save-tube.com'
         },
         body: JSON.stringify({ url: canonicalUrl }),
-        signal: AbortSignal.timeout(9000)
+        signal: AbortSignal.timeout(5000)
       });
 
       if (!res.ok) {
@@ -423,6 +702,7 @@ async function fetchSaveTubeInfo(
       if (json?.status && typeof json?.data === 'string' && json.data.length > 16) {
         const info = await decryptSaveTubePayload(json.data);
         if (info?.key) {
+          saveTubeCooldownUntil = 0;
           cachedCdnHost = { host: cdn, expiresAt: Date.now() + 5 * 60 * 1000 };
           if (videoId) {
             infoCache.set(videoId, { cdn, info, expiresAt: Date.now() + 4 * 60 * 1000 });
@@ -436,6 +716,7 @@ async function fetchSaveTubeInfo(
     }
   }
 
+  saveTubeCooldownUntil = Date.now() + 2 * 60 * 1000;
   throw new Error(lastErr ? `Server 2 YouTube gagal mengambil info video (${lastErr}).` : 'Server 2 YouTube tidak tersedia.');
 }
 
@@ -525,6 +806,28 @@ function mapNumericQualityToMeta(qNum: number): { res: string; label: string; no
   return { res: `${qNum}p`, label: `${qNum}p Hemat`, note: `Resolusi ${qNum}p super hemat` };
 }
 
+function buildAudioFormats(): MediaFormat[] {
+  const audioOptions = [
+    { kbps: 320, label: '320 kbps (Ultra HQ MP3)', note: 'Audio MP3 jernih bitrate tertinggi' },
+    { kbps: 256, label: '256 kbps (High Quality MP3)', note: 'Audio MP3 kualitas tinggi' },
+    { kbps: 192, label: '192 kbps (Standard MP3)', note: 'Audio MP3 standar jernih' },
+    { kbps: 128, label: '128 kbps (Fast MP3)', note: 'Audio MP3 cepat & hemat kuota' },
+    { kbps: 64, label: '64 kbps (Voice / Low Data)', note: 'Ukuran paling ringan' }
+  ];
+
+  return audioOptions.map((ao) => ({
+    id: `yt-s2-audio-${ao.kbps}`,
+    quality: ao.label,
+    resolution: `${ao.kbps} kbps`,
+    type: 'audio',
+    extension: 'mp3',
+    url: '',
+    isDirect: true,
+    needsResolution: true,
+    note: ao.note
+  }));
+}
+
 /**
  * =========================================================================
  * SERVER 2 YOUTUBE METADATA & FORMAT SCRAPER
@@ -546,86 +849,139 @@ export async function scrapeYouTubeServer2(rawUrl: string): Promise<MediaMetadat
     throw new Error('Link YouTube tidak valid. Gunakan link video, Shorts, youtu.be, atau Postingan Komunitas YouTube.');
   }
 
-  // Fetch SaveTube stream info and YouTube oEmbed/watch page stats in parallel
-  const [{ info }, pageMeta] = await Promise.all([
-    fetchSaveTubeInfo(canonicalUrl, videoId),
+  // Run SaveTube (if not on cooldown), CNV engine info, Clipto format discovery, and YouTube page enrichment in parallel
+  const [saveTubeOutcome, cnvOutcome, cliptoOutcome, pageMeta] = await Promise.all([
+    fetchSaveTubeInfo(canonicalUrl, videoId).catch((err) => ({ error: err })),
+    fetchCnvVideoData(canonicalUrl, videoId).catch((err) => ({ error: err })),
+    fetchCliptoYouTubeInfo(canonicalUrl, videoId).catch(() => null),
     fetchYouTubePageEnrichment(canonicalUrl, videoId)
   ]);
 
-  const rawVideoFormats = Array.isArray(info.video_formats) ? info.video_formats : [];
-  const seenResolutions = new Set<number>();
-  const normalizedVideoEntries: Array<{ qualityNum: number; res: string; label: string; note: string; directUrl: string }> = [];
+  // Prefer SaveTube when healthy
+  if (saveTubeOutcome && !('error' in saveTubeOutcome) && saveTubeOutcome.info) {
+    const info = saveTubeOutcome.info;
+    const rawVideoFormats = Array.isArray(info.video_formats) ? info.video_formats : [];
+    const seenResolutions = new Set<number>();
+    const normalizedVideoEntries: Array<{ qualityNum: number; res: string; label: string; note: string }> = [];
 
-  for (const vf of rawVideoFormats) {
-    const qNum = Number(vf?.quality);
-    if (!qNum || isNaN(qNum) || seenResolutions.has(qNum)) continue;
-    seenResolutions.add(qNum);
-    const meta = mapNumericQualityToMeta(qNum);
-    normalizedVideoEntries.push({
-      qualityNum: qNum,
-      res: meta.res,
-      label: meta.label,
-      note: meta.note,
-      directUrl: typeof vf.url === 'string' && vf.url.startsWith('http') ? vf.url : ''
-    });
-  }
+    for (const vf of rawVideoFormats) {
+      const qNum = Number(vf?.quality);
+      if (!qNum || isNaN(qNum) || seenResolutions.has(qNum)) continue;
+      seenResolutions.add(qNum);
+      const meta = mapNumericQualityToMeta(qNum);
+      normalizedVideoEntries.push({
+        qualityNum: qNum,
+        res: meta.res,
+        label: meta.label,
+        note: meta.note
+      });
+    }
 
-  // Sort strictly highest resolution first (2160 -> 1440 -> 1080 -> 720 -> 480 -> 360 -> 240 -> 144)
-  normalizedVideoEntries.sort((a, b) => b.qualityNum - a.qualityNum);
+    normalizedVideoEntries.sort((a, b) => b.qualityNum - a.qualityNum);
 
-  const formats: MediaFormat[] = normalizedVideoEntries.map((entry) => ({
-    id: `yt-s2-${entry.qualityNum}`,
-    quality: entry.label,
-    resolution: entry.res,
-    type: 'video',
-    extension: 'mp4',
-    url: '', // Resolved on-demand via /api/start-job using selected exact resolution
-    isDirect: true,
-    needsResolution: true,
-    note: entry.note
-  }));
-
-  if (formats.length === 0 && (!Array.isArray(info.audio_formats) || info.audio_formats.length === 0)) {
-    throw new Error('Server 2 YouTube tidak menemukan format video atau audio untuk tautan ini.');
-  }
-
-  // Audio MP3 options (320 / 256 / 192 / 128 / 64 kbps)
-  const audioOptions = [
-    { kbps: 320, label: '320 kbps (Ultra HQ MP3)', note: 'Audio MP3 jernih bitrate tertinggi' },
-    { kbps: 256, label: '256 kbps (High Quality MP3)', note: 'Audio MP3 kualitas tinggi' },
-    { kbps: 192, label: '192 kbps (Standard MP3)', note: 'Audio MP3 standar jernih' },
-    { kbps: 128, label: '128 kbps (Fast MP3)', note: 'Audio MP3 cepat & hemat kuota' },
-    { kbps: 64, label: '64 kbps (Voice / Low Data)', note: 'Ukuran paling ringan' }
-  ];
-
-  audioOptions.forEach((ao) => {
-    formats.push({
-      id: `yt-s2-audio-${ao.kbps}`,
-      quality: ao.label,
-      resolution: `${ao.kbps} kbps`,
-      type: 'audio',
-      extension: 'mp3',
+    const formats: MediaFormat[] = normalizedVideoEntries.map((entry) => ({
+      id: `yt-s2-${entry.qualityNum}`,
+      quality: entry.label,
+      resolution: entry.res,
+      type: 'video',
+      extension: 'mp4',
       url: '',
       isDirect: true,
       needsResolution: true,
-      note: ao.note
-    });
+      note: entry.note
+    }));
+
+    if (formats.length > 0 || (Array.isArray(info.audio_formats) && info.audio_formats.length > 0)) {
+      formats.push(...buildAudioFormats());
+      const durationSec = Number(info.duration) || Number(cliptoOutcome?.duration) || pageMeta.duration || 0;
+      const durationFormatted =
+        info.durationLabel || (durationSec > 0 ? formatDuration(durationSec) : '03:30');
+
+      return {
+        id: videoId,
+        url: canonicalUrl,
+        platform: 'youtube',
+        title: pageMeta.title || info.title || cliptoOutcome?.title || 'YouTube Video',
+        author: pageMeta.author || cliptoOutcome?.author || 'YouTube Channel',
+        authorUrl: pageMeta.authorUrl,
+        thumbnail:
+          info.thumbnail ||
+          pageMeta.thumbnail ||
+          cliptoOutcome?.thumbnail ||
+          `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        duration: durationSec || 210,
+        durationFormatted,
+        views: pageMeta.views,
+        likes: pageMeta.likes,
+        comments: pageMeta.comments,
+        formats,
+        source: 'Server 2 YouTube Scraper',
+        createdAt: new Date().toISOString()
+      };
+    }
+  }
+
+  // Fallback: CNV + Clipto Keyless YouTube Engine
+  if (!cnvOutcome || 'error' in cnvOutcome) {
+    const stErr = saveTubeOutcome && 'error' in saveTubeOutcome ? (saveTubeOutcome.error as Error)?.message : '';
+    const cnvErr = cnvOutcome && 'error' in cnvOutcome ? (cnvOutcome.error as Error)?.message : '';
+    throw new Error(stErr || cnvErr || 'Server 2 YouTube gagal mengambil info video.');
+  }
+
+  // Determine authentic available heights from Clipto if available, otherwise standard full HD ladder
+  const discoveredHeights = new Set<number>();
+  if (cliptoOutcome?.medias && Array.isArray(cliptoOutcome.medias)) {
+    for (const m of cliptoOutcome.medias) {
+      if (m.type !== 'video') continue;
+      let h = Number(m.height) || 0;
+      if (!h && typeof m.quality === 'string') {
+        const qm = m.quality.match(/(\d{3,4})p/i);
+        if (qm?.[1]) h = Number(qm[1]);
+      }
+      if (h >= 2160) discoveredHeights.add(2160);
+      else if (h >= 1440) discoveredHeights.add(1440);
+      else if (h >= 1080) discoveredHeights.add(1080);
+      else if (h >= 720) discoveredHeights.add(720);
+      else if (h >= 480) discoveredHeights.add(480);
+      else if (h >= 360) discoveredHeights.add(360);
+    }
+  }
+
+  const heightList =
+    discoveredHeights.size > 0
+      ? [...discoveredHeights].sort((a, b) => b - a)
+      : [1080, 720, 480, 360];
+
+  const formats: MediaFormat[] = heightList.map((qNum) => {
+    const meta = mapNumericQualityToMeta(qNum);
+    return {
+      id: `yt-s2-${qNum}`,
+      quality: meta.label,
+      resolution: meta.res,
+      type: 'video',
+      extension: 'mp4',
+      url: '',
+      isDirect: true,
+      needsResolution: true,
+      note: meta.note
+    };
   });
 
-  const durationSec = Number(info.duration) || pageMeta.duration || 0;
-  const durationFormatted =
-    info.durationLabel || (durationSec > 0 ? formatDuration(durationSec) : '03:30');
+  formats.push(...buildAudioFormats());
+
+  const durationSec = Number(cliptoOutcome?.duration) || pageMeta.duration || 0;
+  const durationFormatted = durationSec > 0 ? formatDuration(durationSec) : '03:30';
 
   return {
     id: videoId,
     url: canonicalUrl,
     platform: 'youtube',
-    title: pageMeta.title || info.title || 'YouTube Video',
-    author: pageMeta.author || 'YouTube Channel',
+    title: pageMeta.title || cnvOutcome.title || cliptoOutcome?.title || 'YouTube Video',
+    author: pageMeta.author || cliptoOutcome?.author || 'YouTube Channel',
     authorUrl: pageMeta.authorUrl,
     thumbnail:
-      info.thumbnail ||
       pageMeta.thumbnail ||
+      cliptoOutcome?.thumbnail ||
       `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
     duration: durationSec || 210,
     durationFormatted,
@@ -659,78 +1015,12 @@ export async function resolveYouTubeServer2(
     throw new Error('Server 2 YouTube: ID video tidak valid.');
   }
 
-  const { cdn, info } = await fetchSaveTubeInfo(canonicalUrl, videoId, options);
-
   const isAudio =
     type === 'audio' ||
     (formatId || '').toLowerCase().includes('audio') ||
     /mp3|audio|kbps|320|256|192|128|64/i.test(resolution || '');
 
-  const callSaveTubeDownload = async (
-    downloadType: 'video' | 'audio',
-    qualityNum: number,
-    activeCdn: string,
-    activeKey: string
-  ): Promise<string | null> => {
-    const res = await fetch(`https://${activeCdn}/download`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'Mozilla/5.0 (Linux; Android 12; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36',
-        'Referer': 'https://save-tube.com/',
-        'Origin': 'https://save-tube.com'
-      },
-      body: JSON.stringify({
-        downloadType,
-        quality: String(qualityNum),
-        key: activeKey
-      }),
-      signal: AbortSignal.timeout(15000)
-    });
-
-    if (!res.ok) return null;
-    const json = await res.json();
-    const dlUrl = json?.data?.downloadUrl;
-    if (typeof dlUrl === 'string' && dlUrl.startsWith('http')) {
-      return dlUrl;
-    }
-    return null;
-  };
-
-  if (isAudio) {
-    const availableAudioQualities = [...new Set(
-      (info.audio_formats || [])
-        .map((a) => Number(a.quality))
-        .filter((n) => !isNaN(n) && n > 0)
-    )].sort((a, b) => b - a);
-    const candidateAudioQs = availableAudioQualities.length > 0 ? availableAudioQualities : [128];
-
-    let activeAudioCdn = cdn;
-    let activeAudioKey = info.key;
-
-    for (let i = 0; i < candidateAudioQs.length; i++) {
-      const q = candidateAudioQs[i];
-      let dlUrl = await callSaveTubeDownload('audio', q, activeAudioCdn, activeAudioKey).catch(() => null);
-      if (!dlUrl && i === 0) {
-        // Retry once with fresh info key/CDN excluding failed CDN
-        try {
-          const fresh = await fetchSaveTubeInfo(canonicalUrl, videoId, { forceRefresh: true, excludeCdnHost: activeAudioCdn });
-          activeAudioCdn = fresh.cdn;
-          activeAudioKey = fresh.info.key;
-          dlUrl = await callSaveTubeDownload('audio', q, activeAudioCdn, activeAudioKey).catch(() => null);
-        } catch {}
-      }
-      if (dlUrl) {
-        return {
-          downloadUrl: dlUrl,
-          quality: `MP3 Audio (${resolution || `${q} kbps`})`
-        };
-      }
-    }
-    throw new Error('Server 2 YouTube: Gagal mengonversi audio MP3.');
-  }
-
-  // Parse requested numeric resolution
+  // Parse requested numeric resolution / bitrate
   const combinedHint = `${resolution || ''} ${formatId || ''}`.toLowerCase();
   let requestedHeight = 1080;
   if (combinedHint.includes('original')) requestedHeight = 4320;
@@ -743,48 +1033,122 @@ export async function resolveYouTubeServer2(
   else if (combinedHint.includes('240')) requestedHeight = 240;
   else if (combinedHint.includes('144')) requestedHeight = 144;
 
-  const availableHeights = [...new Set(
-    (info.video_formats || [])
-      .map((v) => Number(v.quality))
-      .filter((n) => !isNaN(n) && n > 0)
-  )].sort((a, b) => b - a);
+  const kbpsMatch = combinedHint.match(/(\d{2,3})\s*(?:kbps)?/);
+  const requestedKbps = kbpsMatch?.[1] ? Number(kbpsMatch[1]) : 128;
 
-  // Build ordered candidate heights: exact match -> closest lower -> highest available
-  const candidateHeights: number[] = [];
-  if (availableHeights.length > 0) {
-    const exact = availableHeights.find((h) => h === requestedHeight);
-    if (exact) candidateHeights.push(exact);
-    const lowerOrEqual = availableHeights.filter((h) => h <= requestedHeight && h !== exact);
-    candidateHeights.push(...lowerOrEqual);
-    const higher = availableHeights.filter((h) => h > requestedHeight).sort((a, b) => a - b);
-    candidateHeights.push(...higher);
-  } else {
-    candidateHeights.push(requestedHeight, 720, 360);
-  }
+  // Attempt SaveTube first only if not on cooldown
+  const excludeHost = (options?.excludeCdnHost || '').toLowerCase();
+  if (!excludeHost.includes('minecnv')) {
+    try {
+      const { cdn, info } = await fetchSaveTubeInfo(canonicalUrl, videoId, options);
 
-  let activeCdn = cdn;
-  let activeKey = info.key;
+      const callSaveTubeDownload = async (
+        downloadType: 'video' | 'audio',
+        qualityNum: number,
+        activeCdn: string,
+        activeKey: string
+      ): Promise<string | null> => {
+        const res = await fetch(`https://${activeCdn}/download`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': 'Mozilla/5.0 (Linux; Android 12; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36',
+            'Referer': 'https://save-tube.com/',
+            'Origin': 'https://save-tube.com'
+          },
+          body: JSON.stringify({
+            downloadType,
+            quality: String(qualityNum),
+            key: activeKey
+          }),
+          signal: AbortSignal.timeout(12000)
+        });
 
-  for (let i = 0; i < Math.min(candidateHeights.length, 3); i++) {
-    const q = candidateHeights[i];
-    let dlUrl = await callSaveTubeDownload('video', q, activeCdn, activeKey).catch(() => null);
-    if (!dlUrl && i === 0) {
-      // Refresh key once on another CDN if first attempt failed (e.g. expired key or CDN outage)
-      try {
-        const fresh = await fetchSaveTubeInfo(canonicalUrl, videoId, { forceRefresh: true, excludeCdnHost: activeCdn });
-        activeCdn = fresh.cdn;
-        activeKey = fresh.info.key;
-        dlUrl = await callSaveTubeDownload('video', q, activeCdn, activeKey).catch(() => null);
-      } catch {}
-    }
-    if (dlUrl) {
-      const meta = mapNumericQualityToMeta(q);
-      return {
-        downloadUrl: dlUrl,
-        quality: `${meta.res} MP4`
+        if (!res.ok) return null;
+        const json = await res.json();
+        const dlUrl = json?.data?.downloadUrl;
+        if (typeof dlUrl === 'string' && isPublicHttpUrl(dlUrl)) {
+          return dlUrl;
+        }
+        return null;
       };
+
+      if (isAudio) {
+        const availableAudioQualities = [...new Set(
+          (info.audio_formats || [])
+            .map((a) => Number(a.quality))
+            .filter((n) => !isNaN(n) && n > 0)
+        )].sort((a, b) => b - a);
+        const candidateAudioQs = availableAudioQualities.length > 0 ? availableAudioQualities : [128];
+
+        let activeAudioCdn = cdn;
+        let activeAudioKey = info.key;
+
+        for (let i = 0; i < candidateAudioQs.length; i++) {
+          const q = candidateAudioQs[i];
+          let dlUrl = await callSaveTubeDownload('audio', q, activeAudioCdn, activeAudioKey).catch(() => null);
+          if (!dlUrl && i === 0) {
+            try {
+              const fresh = await fetchSaveTubeInfo(canonicalUrl, videoId, { forceRefresh: true, excludeCdnHost: activeAudioCdn });
+              activeAudioCdn = fresh.cdn;
+              activeAudioKey = fresh.info.key;
+              dlUrl = await callSaveTubeDownload('audio', q, activeAudioCdn, activeAudioKey).catch(() => null);
+            } catch {}
+          }
+          if (dlUrl) {
+            return {
+              downloadUrl: dlUrl,
+              quality: `MP3 Audio (${resolution || `${q} kbps`})`
+            };
+          }
+        }
+      } else {
+        const availableHeights = [...new Set(
+          (info.video_formats || [])
+            .map((v) => Number(v.quality))
+            .filter((n) => !isNaN(n) && n > 0)
+        )].sort((a, b) => b - a);
+
+        const candidateHeights: number[] = [];
+        if (availableHeights.length > 0) {
+          const exact = availableHeights.find((h) => h === requestedHeight);
+          if (exact) candidateHeights.push(exact);
+          const lowerOrEqual = availableHeights.filter((h) => h <= requestedHeight && h !== exact);
+          candidateHeights.push(...lowerOrEqual);
+          const higher = availableHeights.filter((h) => h > requestedHeight).sort((a, b) => a - b);
+          candidateHeights.push(...higher);
+        } else {
+          candidateHeights.push(requestedHeight, 720, 360);
+        }
+
+        let activeCdn = cdn;
+        let activeKey = info.key;
+
+        for (let i = 0; i < Math.min(candidateHeights.length, 2); i++) {
+          const q = candidateHeights[i];
+          let dlUrl = await callSaveTubeDownload('video', q, activeCdn, activeKey).catch(() => null);
+          if (!dlUrl && i === 0) {
+            try {
+              const fresh = await fetchSaveTubeInfo(canonicalUrl, videoId, { forceRefresh: true, excludeCdnHost: activeCdn });
+              activeCdn = fresh.cdn;
+              activeKey = fresh.info.key;
+              dlUrl = await callSaveTubeDownload('video', q, activeCdn, activeKey).catch(() => null);
+            } catch {}
+          }
+          if (dlUrl) {
+            const meta = mapNumericQualityToMeta(q);
+            return {
+              downloadUrl: dlUrl,
+              quality: `${meta.res} MP4`
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall through cleanly to CNV engine
     }
   }
 
-  throw new Error('Server 2 YouTube: Gagal menyiapkan stream video untuk resolusi ini.');
+  return await resolveCnvmp3Download(canonicalUrl, videoId, requestedHeight, isAudio, requestedKbps);
 }
+

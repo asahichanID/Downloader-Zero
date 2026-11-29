@@ -276,8 +276,8 @@ export default async function handler(req: any, res: any) {
       return;
     }
 
-    // Auto mode: For high-res (2160 / 4K, 1440 / 2K, 1080 / Full HD), prioritize Server 2
-    const isHighRes = normalizedFormat === '2160' || normalizedFormat === '1440' || normalizedFormat === '1080';
+    // Auto mode: For high-res (2160 / 4K, 1440 / 2K, 1080 / Full HD) or Server 2 formats (yt-s2-*), prioritize Server 2
+    const isHighRes = normalizedFormat === '2160' || normalizedFormat === '1440' || normalizedFormat === '1080' || String(formatId || '').startsWith('yt-s2-');
     if (isHighRes) {
       try {
         const result2 = await tryServer2();

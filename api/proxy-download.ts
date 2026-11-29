@@ -819,6 +819,7 @@ export default async function handler(req: any, res: any) {
       if (platform === 'instagram' || candidateUrl.includes('instagram') || candidateUrl.includes('cdninstagram')) return 'https://www.instagram.com/';
       if (candidateUrl.includes('facebook') || candidateUrl.includes('fbcdn')) return 'https://www.facebook.com/';
       if (candidateUrl.includes('savetube')) return 'https://save-tube.com/';
+      if (candidateUrl.includes('minecnv.com') || candidateUrl.includes('cnvmp3.com')) return 'https://cnvmp3.com/';
       if (
         candidateUrl.includes('youtube') ||
         candidateUrl.includes('googlevideo') ||
