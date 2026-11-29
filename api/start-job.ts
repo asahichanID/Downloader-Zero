@@ -1,4 +1,4 @@
-import { detectPlatform, resolveTikTokDownload, resolveYouTubeServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2 } from './_utils/scraper.ts';
+import { detectPlatform, extractMedia, resolveTikTokDownload, resolveYouTubeServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2 } from './_utils/scraper.ts';
 import { isSafePublicUrl } from '../src/services/security.ts';
 
 function normalizeLoaderFormat(raw: string | undefined): string {
@@ -85,6 +85,25 @@ export default async function handler(req: any, res: any) {
         const igType = (type === 'audio' || type === 'photos' || type === 'video')
           ? type
           : (format === 'mp3' ? 'audio' : 'video');
+        if (serverMode === 'server1') {
+          const igMeta = await extractMedia(url, apiKey, 'server1');
+          const picked =
+            igMeta.formats.find((f) => f.type === igType && f.url) ||
+            igMeta.formats.find((f) => f.type === 'video' && f.url) ||
+            igMeta.formats[0];
+          if (!picked?.url) {
+            throw new Error('Server 1 tidak menghasilkan stream Instagram.');
+          }
+          res.json({
+            success: true,
+            id: null,
+            downloadUrl: picked.url,
+            dashAudioUrl: picked.dashAudioUrl,
+            format: resolution || format || picked.resolution || '1080p',
+            text: `Siap diunduh (${picked.quality || 'Kualitas Pilihan'})!`
+          });
+          return;
+        }
         const resolved = await resolveInstagramServer2(
           url,
           resolution || format || '1080p',

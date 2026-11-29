@@ -509,8 +509,10 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
       try {
         console.warn('[YouTube] Server 1 returned no streams in Auto mode, falling back to Server 2...');
         return await scrapeYouTubeServer2(target);
-      } catch (s2Err) {
-        console.warn('[YouTube] Server 2 fallback notice:', s2Err);
+      } catch (s2Err: any) {
+        const s1Note = lastNeoxrError ? `Server 1: ${lastNeoxrError}` : 'Server 1 tidak tersedia';
+        const s2Note = s2Err?.message || 'Server 2 gagal mengambil stream';
+        throw new Error(`Gagal mengekstrak video YouTube (${s1Note}; ${s2Note}).`);
       }
     }
   }
@@ -742,13 +744,13 @@ async function scrapeInstagramServer1(target: string, apiKey?: string): Promise<
       } else {
         formats.push({
           id: `ig-vid-${idx}`,
-          quality: '1080p HD Video MP4',
-          resolution: '1080p',
+          quality: 'Video HD Instagram (MP4)',
+          resolution: 'HD',
           type: 'video',
           extension: 'mp4',
           url: itemUrl,
           isDirect: true,
-          note: 'Video Instagram Jernih'
+          note: 'Video Instagram MP4 (Server 1)'
         });
       }
     }
@@ -843,14 +845,14 @@ async function scrapePinterestServer1(url: string, apiKey?: string): Promise<Med
 
   if (isVid && typeof vidUrl === 'string') {
     formats.push({
-      id: 'nx-pin-vid-1080',
-      quality: '1080p Full HD Video',
-      resolution: '1080p',
+      id: 'nx-pin-vid-hd',
+      quality: 'Video HD Pinterest (MP4)',
+      resolution: 'HD',
       type: 'video',
       extension: 'mp4',
       url: vidUrl,
       isDirect: true,
-      note: 'Video Pinterest Resolusi Penuh'
+      note: 'Video Pinterest MP4 (Server 1)'
     });
     formats.push({
       id: 'nx-pin-audio',
@@ -1751,13 +1753,13 @@ async function scrapeNeoxr(targetUrl: string, platform: PlatformType, apiKey?: s
         } else {
           formats.push({
             id: `nx-ig-vid-${idx}`,
-            quality: '1080p HD Video MP4',
-            resolution: '1080p',
+            quality: 'Video HD Instagram (MP4)',
+            resolution: 'HD',
             type: 'video',
             extension: 'mp4',
             url: itemUrl,
             isDirect: true,
-            note: 'Video Instagram Jernih'
+            note: 'Video Instagram MP4 (Server 1)'
           });
         }
       }
@@ -1796,14 +1798,14 @@ async function scrapeNeoxr(targetUrl: string, platform: PlatformType, apiKey?: s
 
     if (isVid && typeof vidUrl === 'string') {
       formats.push({
-        id: 'nx-pin-video-1080',
-        quality: '1080p Full HD Video',
-        resolution: '1080p',
+        id: 'nx-pin-video-hd',
+        quality: 'Video HD Pinterest (MP4)',
+        resolution: 'HD',
         type: 'video',
         extension: 'mp4',
         url: vidUrl,
         isDirect: true,
-        note: 'Video Pinterest Kualitas Penuh'
+        note: 'Video Pinterest MP4 (Server 1)'
       });
       formats.push({
         id: 'nx-pin-audio',

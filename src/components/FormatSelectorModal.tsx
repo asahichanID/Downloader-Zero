@@ -437,7 +437,7 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
       });
 
       if (matchVideo) {
-        const resolvedResTag = is2K ? '2K' : is4K ? '4K' : (matchVideo.resolution || selectedVideoRes);
+        const resolvedResTag = is2K ? '2K' : is4K ? '4K' : selectedVideoRes;
         const estLabel = estimateVideoSizeLabel(resolvedResTag, matchVideo.filesizeBytes);
         if (is2K) {
           matchVideo = {
@@ -457,6 +457,7 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
         } else {
           matchVideo = {
             ...matchVideo,
+            resolution: resolvedResTag,
             filesize: estLabel || matchVideo.filesize
           };
         }
@@ -464,16 +465,21 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
         // If not found in media.formats, build dedicated format strictly matching selection
         const preset = videoPresets.find((p) => p.resolution === selectedVideoRes || p.id === selectedVideoRes);
         const resolvedTag = is2K ? '2K' : (is4K ? '4K' : selectedVideoRes);
+        const directSourceVid =
+          media.platform !== 'youtube'
+            ? videoFormats.find((vf) => vf.isDirect && vf.url && vf.url.startsWith('http'))
+            : undefined;
         matchVideo = {
           id: is2K ? 'tt-2k' : (is4K ? 'tt-4k' : `video-${selectedVideoRes}`),
           quality: preset ? preset.label : `${selectedVideoRes} Video`,
           resolution: resolvedTag,
-          filesize: estimateVideoSizeLabel(resolvedTag),
+          filesize: estimateVideoSizeLabel(resolvedTag, directSourceVid?.filesizeBytes),
           type: 'video',
           extension: 'mp4',
-          url: '',
-          isDirect: false,
-          needsResolution: true
+          url: directSourceVid?.url || '',
+          dashAudioUrl: directSourceVid?.dashAudioUrl,
+          isDirect: Boolean(directSourceVid?.url),
+          needsResolution: !Boolean(directSourceVid?.url)
         };
       }
 

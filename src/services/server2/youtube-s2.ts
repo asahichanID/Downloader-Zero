@@ -585,22 +585,8 @@ export async function scrapeYouTubeServer2(rawUrl: string): Promise<MediaMetadat
     note: entry.note
   }));
 
-  // Ensure standard fallback presets if upstream returned empty list
-  if (formats.length === 0) {
-    [1080, 720, 480, 360].forEach((qNum) => {
-      const meta = mapNumericQualityToMeta(qNum);
-      formats.push({
-        id: `yt-s2-${qNum}`,
-        quality: meta.label,
-        resolution: meta.res,
-        type: 'video',
-        extension: 'mp4',
-        url: '',
-        isDirect: true,
-        needsResolution: true,
-        note: meta.note
-      });
-    });
+  if (formats.length === 0 && (!Array.isArray(info.audio_formats) || info.audio_formats.length === 0)) {
+    throw new Error('Server 2 YouTube tidak menemukan format video atau audio untuk tautan ini.');
   }
 
   // Audio MP3 options (320 / 256 / 192 / 128 / 64 kbps)

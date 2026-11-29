@@ -1156,7 +1156,7 @@ export default function App() {
 
             if (!finalUrl || !finalUrl.startsWith('http')) {
               const directFallback = mediaData.formats.find(
-                (f) => f.isDirect && f.url && f.url.startsWith('http') && !f.url.includes('loader.to')
+                (f) => f.type === targetFormat.type && f.isDirect && f.url && f.url.startsWith('http') && !f.url.includes('loader.to')
               );
               if (directFallback) {
                 finalUrl = directFallback.url;
@@ -1329,10 +1329,10 @@ export default function App() {
         }
       }
 
-      // Direct fallback to best available format from metadata if still missing
+      // Direct fallback to best available same-type format from metadata if still missing
       if (!finalUrl || !finalUrl.startsWith('http')) {
         const directFallback = mediaData.formats.find(
-          (f) => f.isDirect && f.url && f.url.startsWith('http') && !f.url.includes('loader.to')
+          (f) => f.type === targetFormat.type && f.isDirect && f.url && f.url.startsWith('http') && !f.url.includes('loader.to')
         );
         if (directFallback) {
           finalUrl = directFallback.url;
