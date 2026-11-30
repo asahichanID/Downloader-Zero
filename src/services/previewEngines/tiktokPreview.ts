@@ -6,6 +6,7 @@ import {
   getTikTokCdnCookieForUrl,
   type TikTokResolveOptions
 } from '../server2/tiktok-s2.ts';
+import { buildMetadataSongHint } from '../songHints.ts';
 
 // Helper to format bytes
 function formatBytes(bytes?: number): string {
@@ -187,6 +188,13 @@ export async function extractTikTokPreview(rawUrl: string): Promise<MediaMetadat
     });
   });
 
+  const songInfo = buildMetadataSongHint({
+    rawTitle: d.music_info?.title,
+    rawArtist: d.music_info?.author,
+    rawCover: d.music_info?.cover,
+    creatorHint: author
+  });
+
   return {
     id: d.id ? String(d.id) : `tt-${Date.now()}`,
     url: target,
@@ -200,6 +208,7 @@ export async function extractTikTokPreview(rawUrl: string): Promise<MediaMetadat
     views: d.play_count,
     likes: d.digg_count,
     comments: d.comment_count,
+    ...(songInfo ? { songInfo } : {}),
     formats,
     images: rawImages.length > 0 ? rawImages : undefined,
     isPhotoSlide,

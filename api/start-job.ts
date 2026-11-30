@@ -211,36 +211,54 @@ export default async function handler(req: any, res: any) {
 
       const vMatch = url.match(/(?:youtube\.com\/(?:watch\?[^#]*v=|shorts\/|embed\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i);
       const canonicalWatchUrl = vMatch ? `https://www.youtube.com/watch?v=${vMatch[1]}` : url;
-      const urlCandidates = canonicalWatchUrl !== url ? [url, canonicalWatchUrl] : [url];
+      const urlCandidates = canonicalWatchUrl !== url ? [canonicalWatchUrl, url] : [url];
 
       let lastMsg = '';
+      const queryNeo = async (candidateUrl: string, neoQ: string) => {
+        const neoEp = `https://api.neoxr.eu/api/youtube?url=${encodeURIComponent(candidateUrl)}&type=${neoType}&quality=${encodeURIComponent(neoQ)}&apikey=${encodeURIComponent(key)}`;
+        const neoRes = await fetch(neoEp, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+          signal: AbortSignal.timeout(6500)
+        });
+        if (!neoRes.ok) {
+          throw new Error(`HTTP ${neoRes.status}`);
+        }
+        const neoJson = await neoRes.json();
+        if (neoJson && neoJson.status && neoJson.data?.url) {
+          return {
+            success: true,
+            id: null,
+            downloadUrl: neoJson.data.url,
+            format: neoJson.data.quality || neoQ,
+            text: `Siap diunduh (${neoJson.data.quality || neoQ} via Server 1)!`
+          };
+        }
+        const msg = neoJson?.msg ? String(neoJson.msg) : 'No stream URL';
+        const fatal = /limit|habis|quota|invalid\s*apikey|apikey/i.test(msg);
+        const err: any = new Error(msg);
+        err.fatal = fatal;
+        throw err;
+      };
+
       for (const candidateUrl of urlCandidates) {
-        for (const neoQ of neoQualities) {
-          try {
-            const neoEp = `https://api.neoxr.eu/api/youtube?url=${encodeURIComponent(candidateUrl)}&type=${neoType}&quality=${encodeURIComponent(neoQ)}&apikey=${encodeURIComponent(key)}`;
-            const neoRes = await fetch(neoEp, {
-              headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-              signal: AbortSignal.timeout(10000)
-            });
-            if (neoRes.ok) {
-              const neoJson = await neoRes.json();
-              if (neoJson && neoJson.status && neoJson.data?.url) {
-                return {
-                  success: true,
-                  id: null,
-                  downloadUrl: neoJson.data.url,
-                  format: neoJson.data.quality || neoQ,
-                  text: `Siap diunduh (${neoJson.data.quality || neoQ} via Server 1)!`
-                };
+        const [primaryQ, ...fallbackQs] = neoQualities;
+        try {
+          return await queryNeo(candidateUrl, primaryQ);
+        } catch (primaryErr: any) {
+          lastMsg = primaryErr?.message || 'Timeout';
+          if (primaryErr?.fatal) {
+            throw new Error(`Server 1 limit/apikey (${lastMsg}).`);
+          }
+          if (fallbackQs.length > 0) {
+            try {
+              return await Promise.any(fallbackQs.map((q) => queryNeo(candidateUrl, q)));
+            } catch (aggErr: any) {
+              const firstErr = aggErr?.errors?.[0];
+              if (firstErr?.message) lastMsg = firstErr.message;
+              if (aggErr?.errors?.some((e: any) => e?.fatal)) {
+                throw new Error(`Server 1 limit/apikey (${lastMsg}).`);
               }
-              if (neoJson?.msg) {
-                lastMsg = String(neoJson.msg);
-              }
-            } else {
-              lastMsg = `HTTP ${neoRes.status}`;
             }
-          } catch (err: any) {
-            lastMsg = err?.message || 'Timeout';
           }
         }
       }

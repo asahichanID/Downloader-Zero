@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import dns from 'dns';
+import net from 'net';
 import fs from 'fs';
 import os from 'os';
 import { spawn } from 'child_process';
@@ -7,10 +9,17 @@ import type { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+
+// Prevent Node Happy Eyeballs from hanging on broken IPv6 routes (e.g. tikcdn.io)
+dns.setDefaultResultOrder?.('ipv4first');
+net.setDefaultAutoSelectFamily?.(false);
 import NodeID3 from 'node-id3';
 import ffmpegStaticPath from 'ffmpeg-static';
 import { extractMedia, detectPlatform, resolveTikTokDownload, resolveYouTubeServer2, resolveSpotifyFullAudioServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, checkNeoxrApiKeyStatus } from './src/services/scraper.ts';
 import { getTikTokCdnCookieForUrl } from './src/services/server2/tiktok-s2.ts';
+import { detectSongFromAudioContent, getCachedSongResult, setCachedSongResult } from './src/services/songEngine.ts';
+import { buildMetadataSongHint } from './src/services/songHints.ts';
+import type { PlatformType, SongInfo } from './src/types/index.ts';
 import {
   isSafePublicUrl,
   createRateLimiter,
@@ -133,6 +142,353 @@ async function startServer() {
   // Short-lived cache & in-flight deduplication for adapted horizontal animated banners
   const bannerAdaptCache = new Map<string, { buffer: Buffer; timestamp: number }>();
   const inFlightBannerAdapt = new Map<string, Promise<Buffer>>();
+
+  const getPlatformRefererForUrl = (candidateUrl: string, platformHint = ''): string => {
+    if (candidateUrl.includes('tikwm.com')) return 'https://www.tikwm.com/';
+    if (candidateUrl.includes('tikcdn.io') || candidateUrl.includes('ssstik')) return 'https://ssstik.io/';
+    if (candidateUrl.includes('tiktokcdn') || candidateUrl.includes('byteoversea') || candidateUrl.includes('ibyteimg')) return '';
+    if (candidateUrl.includes('tiktok.com')) return 'https://www.tiktok.com/';
+    if (platformHint === 'instagram' || candidateUrl.includes('instagram') || candidateUrl.includes('cdninstagram')) return 'https://www.instagram.com/';
+    if (candidateUrl.includes('facebook') || candidateUrl.includes('fbcdn')) return 'https://www.facebook.com/';
+    if (candidateUrl.includes('savetube')) return 'https://save-tube.com/';
+    if (candidateUrl.includes('minecnv.com') || candidateUrl.includes('cnvmp3.com')) return 'https://cnvmp3.com/';
+    if (
+      candidateUrl.includes('youtube') ||
+      candidateUrl.includes('googlevideo') ||
+      candidateUrl.includes('yt3.ggpht.com') ||
+      candidateUrl.includes('yt4.ggpht.com') ||
+      candidateUrl.includes('lh3.googleusercontent.com')
+    ) {
+      return 'https://www.youtube.com/';
+    }
+    if (candidateUrl.includes('pinterest') || candidateUrl.includes('pinimg')) return 'https://www.pinterest.com/';
+    if (candidateUrl.includes('terabox') || candidateUrl.includes('1024tera') || candidateUrl.includes('4funbox')) return 'https://www.terabox.app/';
+    if (candidateUrl.includes('snapcdn.app')) return 'https://dl.snapcdn.app/';
+    if (candidateUrl.includes('twimg.com') || candidateUrl.includes('twitter.com') || candidateUrl.includes('x.com')) return 'https://x.com/';
+    return '';
+  };
+
+  const buildFetchConfigsForUrl = (candidateUrl: string, platformHint = ''): Array<{ idx: number; headers: Record<string, string> }> => {
+    const ref = getPlatformRefererForUrl(candidateUrl, platformHint);
+    const ttCookie = getTikTokCdnCookieForUrl(candidateUrl);
+    const configs: Array<{ idx: number; headers: Record<string, string> }> = [];
+
+    if (ttCookie) {
+      configs.push({
+        idx: 5,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+          'Accept': '*/*',
+          'Accept-Language': 'en-US,en;q=0.9',
+          'Referer': 'https://www.tiktok.com/',
+          'Origin': 'https://www.tiktok.com',
+          'Cookie': ttCookie
+        }
+      });
+    }
+
+    configs.push({
+      idx: 0,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+        'Accept': '*/*',
+        'Accept-Language': 'en-US,en;q=0.9'
+      }
+    });
+
+    if (ref) {
+      configs.push({
+        idx: 1,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+          'Accept': '*/*',
+          'Referer': ref
+        }
+      });
+    }
+
+    configs.push({
+      idx: 2,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
+        'Accept': '*/*',
+        ...(ref ? { 'Referer': ref } : {})
+      }
+    });
+
+    configs.push({
+      idx: 3,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+        'Accept': '*/*',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Sec-Fetch-Mode': 'no-cors'
+      }
+    });
+
+    if (!ref && (candidateUrl.includes('tiktokcdn') || candidateUrl.includes('byteoversea') || candidateUrl.includes('ibyteimg'))) {
+      configs.push({
+        idx: 4,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+          'Accept': '*/*',
+          'Referer': 'https://www.tiktok.com/'
+        }
+      });
+    }
+
+    return configs;
+  };
+
+  const getHostKey = (u: string): string => {
+    try {
+      return new URL(u).hostname.toLowerCase();
+    } catch {
+      return '';
+    }
+  };
+
+  const getOrderedFetchConfigs = (u: string, platformHint = '') => {
+    const candidateConfigs = buildFetchConfigsForUrl(u, platformHint);
+    const host = getHostKey(u);
+    const preferredIdx = host ? winningStrategyByHost.get(host) : undefined;
+    if (preferredIdx === undefined) return candidateConfigs;
+    const preferred = candidateConfigs.find((c) => c.idx === preferredIdx);
+    if (!preferred) return candidateConfigs;
+    return [preferred, ...candidateConfigs.filter((c) => c.idx !== preferredIdx)];
+  };
+
+  const rememberWinningStrategy = (u: string, idx: number) => {
+    const host = getHostKey(u);
+    if (!host) return;
+    if (winningStrategyByHost.size > 300) {
+      const firstKey = winningStrategyByHost.keys().next().value;
+      if (firstKey) winningStrategyByHost.delete(firstKey);
+    }
+    winningStrategyByHost.set(host, idx);
+  };
+
+  const fetchWithHeaderTimeout = async (
+    target: string,
+    headers: Record<string, string>,
+    headerTimeoutMs = 9000,
+    method: 'GET' | 'HEAD' = 'GET',
+    externalSignal?: AbortSignal
+  ) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), headerTimeoutMs);
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        clearTimeout(timer);
+        controller.abort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+    try {
+      const upstreamRes = await fetch(target, {
+        method,
+        headers,
+        redirect: 'follow',
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+      return upstreamRes;
+    } catch (err) {
+      clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+      throw err;
+    }
+  };
+
+  // Extracts a lightweight 14s 32kbps mono MP3 clip from any direct stream URL for fast audio-content song detection
+  const extractAudioSnippetForSongRecognition = async (
+    candidateUrls: string[],
+    platformHint = ''
+  ): Promise<Buffer | null> => {
+    const safeUrls = Array.from(new Set(
+      candidateUrls
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter((u) => /^https?:\/\//i.test(u) && isSafePublicUrl(u).safe)
+    ));
+    if (safeUrls.length === 0) return null;
+
+    const ffmpegBins = getFfmpegCandidates();
+    const transcodeBufferToSnippet = async (rawBuf: Buffer): Promise<Buffer | null> => {
+      if (!rawBuf || rawBuf.length < 4096) return null;
+      const uid = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const tmpIn = path.join(os.tmpdir(), `dz_song_in_${uid}.media`);
+      const tmpOut = path.join(os.tmpdir(), `dz_song_out_${uid}.mp3`);
+      try {
+        fs.writeFileSync(tmpIn, rawBuf);
+        const runTrim = (bin: string, startOffset: string) =>
+          new Promise<Buffer | null>((resolve) => {
+            const ff = spawn(bin, [
+              '-y',
+              '-ss', startOffset,
+              '-t', '15',
+              '-i', tmpIn,
+              '-vn',
+              '-ac', '1',
+              '-ar', '44100',
+              '-b:a', '64k',
+              '-f', 'mp3',
+              tmpOut
+            ], { stdio: ['ignore', 'ignore', 'pipe'] });
+            const timer = setTimeout(() => {
+              try { ff.kill('SIGKILL'); } catch {}
+              resolve(null);
+            }, 6000);
+            ff.on('error', () => {
+              clearTimeout(timer);
+              resolve(null);
+            });
+            ff.on('close', (code) => {
+              clearTimeout(timer);
+              if (code === 0 && fs.existsSync(tmpOut)) {
+                const out = fs.readFileSync(tmpOut);
+                if (out.length >= 1024) {
+                  resolve(out);
+                  return;
+                }
+              }
+              resolve(null);
+            });
+          });
+
+        for (const bin of ffmpegBins) {
+          const from1s = await runTrim(bin, '1');
+          if (from1s) return from1s;
+          const from0s = await runTrim(bin, '0');
+          if (from0s) return from0s;
+        }
+        return null;
+      } finally {
+        try { if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn); } catch {}
+        try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch {}
+      }
+    };
+
+    const transcodeDirectHttpUrl = async (targetUrl: string, headers: Record<string, string>): Promise<Buffer | null> => {
+      const uid = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const tmpOut = path.join(os.tmpdir(), `dz_song_http_${uid}.mp3`);
+      const headerStr = Object.entries(headers)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join('\r\n') + '\r\n';
+      try {
+        for (const bin of ffmpegBins) {
+          const outBuf = await new Promise<Buffer | null>((resolve) => {
+            const ff = spawn(bin, [
+              '-y',
+              '-headers', headerStr,
+              '-ss', '0',
+              '-t', '15',
+              '-i', targetUrl,
+              '-vn',
+              '-ac', '1',
+              '-ar', '44100',
+              '-b:a', '64k',
+              '-f', 'mp3',
+              tmpOut
+            ], { stdio: ['ignore', 'ignore', 'pipe'] });
+            const timer = setTimeout(() => {
+              try { ff.kill('SIGKILL'); } catch {}
+              resolve(null);
+            }, 8500);
+            ff.on('error', () => {
+              clearTimeout(timer);
+              resolve(null);
+            });
+            ff.on('close', (code) => {
+              clearTimeout(timer);
+              if (code === 0 && fs.existsSync(tmpOut)) {
+                const out = fs.readFileSync(tmpOut);
+                if (out.length >= 1024) {
+                  resolve(out);
+                  return;
+                }
+              }
+              resolve(null);
+            });
+          });
+          if (outBuf) return outBuf;
+        }
+        return null;
+      } finally {
+        try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch {}
+      }
+    };
+
+    // 0. Check warm RAM caches first so already-transcoded MP3s skip remote CDN fetch completely
+    for (const u of safeUrls) {
+      for (const [k, entry] of mp3TranscodeCache.entries()) {
+        if (k.startsWith(`${u}::`) && entry.buffer.length >= 4096) {
+          const clipped = await transcodeBufferToSnippet(entry.buffer);
+          if (clipped) return clipped;
+        }
+      }
+    }
+
+    const MAX_SNIPPET_FETCH_BYTES = 2621440; // ~2.5 MB partial fetch
+    for (const targetUrl of safeUrls) {
+      const configs = getOrderedFetchConfigs(targetUrl, platformHint);
+      for (const cfg of configs) {
+        try {
+          const upstreamRes = await fetchWithHeaderTimeout(
+            targetUrl,
+            { ...cfg.headers, Range: `bytes=0-${MAX_SNIPPET_FETCH_BYTES - 1}` },
+            6000,
+            'GET'
+          );
+          if (!upstreamRes.ok) continue;
+          const ct = (upstreamRes.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('text/html') || ct.includes('application/json') || ct.includes('text/plain')) {
+            try { await upstreamRes.body?.cancel(); } catch {}
+            continue;
+          }
+
+          const reader = upstreamRes.body?.getReader();
+          if (!reader) continue;
+
+          const chunks: Buffer[] = [];
+          let totalBytes = 0;
+          while (totalBytes < MAX_SNIPPET_FETCH_BYTES) {
+            const { done, value } = await reader.read();
+            if (done || !value) break;
+            const remaining = MAX_SNIPPET_FETCH_BYTES - totalBytes;
+            const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+            chunks.push(Buffer.from(slice));
+            totalBytes += slice.byteLength;
+            if (totalBytes >= MAX_SNIPPET_FETCH_BYTES) {
+              try { await reader.cancel(); } catch {}
+              break;
+            }
+          }
+
+          const rawBuf = Buffer.concat(chunks);
+          if (rawBuf.length < 4096) continue;
+          const headText = rawBuf.subarray(0, 256).toString('utf8').trim().toLowerCase();
+          if (headText.startsWith('<!doctype') || headText.startsWith('<html') || headText.startsWith('{')) {
+            continue;
+          }
+
+          rememberWinningStrategy(targetUrl, cfg.idx);
+          const snippet = await transcodeBufferToSnippet(rawBuf);
+          if (snippet) return snippet;
+
+          // Fallback for MP4 files with moov atom at the end: let ffmpeg seek over HTTP directly
+          const httpSnippet = await transcodeDirectHttpUrl(targetUrl, cfg.headers);
+          if (httpSnippet) return httpSnippet;
+        } catch {
+          // Try next header config or URL candidate
+        }
+      }
+    }
+
+    return null;
+  };
 
   const ALLOWED_MP3_BITRATES = new Set(['320k', '256k', '192k', '128k', '64k']);
   const normalizeTargetBitrate = (raw: unknown, fallback = '192k'): string => {
@@ -637,11 +993,126 @@ async function startServer() {
       const media = await extractMedia(url, apiKey, server);
       res.json({ success: true, data: media });
     } catch (err: any) {
-
-      console.error('Extraction error:', err.message);
+      console.warn('[api/extract] Notice:', err?.message || err);
       res.status(400).json({
         success: false,
         error: err.message || 'Terjadi kesalahan saat memproses URL. Silakan coba lagi.'
+      });
+    }
+  });
+
+  // 2a. Unified Cross-Platform Song Detection Engine (analyzes audio content inside videos across ALL platforms)
+  app.post('/api/detect-song', extractLimiter, async (req: Request, res: Response) => {
+    try {
+      const body = req.body || {};
+      const sourceUrl = typeof body.sourceUrl === 'string' ? body.sourceUrl.trim().slice(0, 2048) : '';
+      const streamUrl = typeof body.streamUrl === 'string' ? body.streamUrl.trim().slice(0, 4096) : '';
+      const audioUrl = typeof body.audioUrl === 'string' ? body.audioUrl.trim().slice(0, 4096) : '';
+      const platform = (typeof body.platform === 'string' ? body.platform.toLowerCase().trim() : '') as PlatformType;
+      const title = typeof body.title === 'string' ? body.title.trim().slice(0, 300) : '';
+      const author = typeof body.author === 'string' ? body.author.trim().slice(0, 200) : '';
+      const forceAudioScan = body.forceAudioScan === true;
+
+      for (const candidate of [sourceUrl, streamUrl, audioUrl]) {
+        if (candidate && (!/^https?:\/\//i.test(candidate) || !isSafePublicUrl(candidate).safe)) {
+          res.status(400).json({ success: false, error: 'URL audio/video tidak valid atau diblokir.' });
+          return;
+        }
+      }
+
+      const rawHint = body.metadataSongHint && typeof body.metadataSongHint === 'object' ? body.metadataSongHint : undefined;
+      const metadataSongHint: SongInfo | undefined =
+        rawHint?.status === 'detected' && typeof rawHint.title === 'string' && rawHint.title.trim()
+          ? buildMetadataSongHint({
+              rawTitle: rawHint.title,
+              rawArtist: typeof rawHint.artist === 'string' ? rawHint.artist : undefined,
+              rawAlbum: typeof rawHint.album === 'string' ? rawHint.album : undefined,
+              rawCover: typeof rawHint.cover === 'string' ? rawHint.cover : undefined,
+              creatorHint: author
+            })
+          : undefined;
+
+      // Spotify already carries canonical song/artist metadata
+      if (platform === 'spotify') {
+        const spotifyHint =
+          metadataSongHint ||
+          buildMetadataSongHint({ rawTitle: title, rawArtist: author }) ||
+          ({ status: 'no_song', reason: 'Metadata lagu tidak ditemukan.' } as SongInfo);
+        res.json({ success: true, songInfo: spotifyHint });
+        return;
+      }
+
+      const cacheKey = (sourceUrl || streamUrl || audioUrl || '').trim();
+      if (!forceAudioScan && cacheKey) {
+        const cached = getCachedSongResult(cacheKey);
+        if (cached) {
+          res.json({ success: true, songInfo: cached, cached: true });
+          return;
+        }
+      }
+
+      // Fast return when reliable metadata attribution already exists unless user forces audio-content rescan
+      if (!forceAudioScan && metadataSongHint?.status === 'detected' && metadataSongHint.confidence === 'high') {
+        if (cacheKey) setCachedSongResult(cacheKey, metadataSongHint);
+        res.json({ success: true, songInfo: metadataSongHint, cached: false });
+        return;
+      }
+
+      const candidateStreamUrls: string[] = [];
+      if (audioUrl) candidateStreamUrls.push(audioUrl);
+      if (streamUrl) candidateStreamUrls.push(streamUrl);
+
+      // If client did not supply direct stream URLs yet, attempt quick server-side lookup for TikTok/YouTube audio
+      if (candidateStreamUrls.length === 0 && sourceUrl) {
+        const effectivePlatform = platform || detectPlatform(sourceUrl);
+        if (effectivePlatform === 'tiktok') {
+          try {
+            const tt = await resolveTikTokDownload(sourceUrl, 'tt-mp3', 'audio', 'audio', 'auto');
+            if (tt?.downloadUrl) candidateStreamUrls.push(tt.downloadUrl);
+          } catch {}
+        } else if (effectivePlatform === 'youtube') {
+          try {
+            const yt = await resolveYouTubeServer2(sourceUrl, '', '128kbps', 'audio');
+            if (yt?.downloadUrl) candidateStreamUrls.push(yt.downloadUrl);
+          } catch {}
+        }
+      }
+
+      const audioSnippet = await extractAudioSnippetForSongRecognition(candidateStreamUrls, platform);
+      if (!audioSnippet) {
+        if (metadataSongHint?.status === 'detected') {
+          res.json({ success: true, songInfo: metadataSongHint });
+          return;
+        }
+        res.json({
+          success: true,
+          songInfo: {
+            status: 'unavailable',
+            reason: 'Aliran audio video tidak tersedia untuk dipindai saat ini.'
+          } satisfies SongInfo
+        });
+        return;
+      }
+
+      const songInfo = await detectSongFromAudioContent({
+        audioBuffer: audioSnippet,
+        mimeType: 'audio/mp3',
+        videoTitle: title,
+        videoAuthor: author,
+        platform: platform || undefined,
+        metadataSongHint
+      });
+
+      if (cacheKey && (songInfo.status === 'detected' || songInfo.status === 'no_song')) {
+        setCachedSongResult(cacheKey, songInfo);
+      }
+
+      res.json({ success: true, songInfo });
+    } catch (err: any) {
+      console.error('[server /api/detect-song] Error:', err?.message || err);
+      res.status(500).json({
+        success: false,
+        error: err?.message || 'Gagal mendeteksi judul lagu dari audio video.'
       });
     }
   });
@@ -843,36 +1314,54 @@ async function startServer() {
 
         const vMatch = url.match(/(?:youtube\.com\/(?:watch\?[^#]*v=|shorts\/|embed\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i);
         const canonicalWatchUrl = vMatch ? `https://www.youtube.com/watch?v=${vMatch[1]}` : url;
-        const urlCandidates = canonicalWatchUrl !== url ? [url, canonicalWatchUrl] : [url];
+        const urlCandidates = canonicalWatchUrl !== url ? [canonicalWatchUrl, url] : [url];
 
         let lastMsg = '';
+        const queryNeo = async (candidateUrl: string, neoQ: string) => {
+          const neoEp = `https://api.neoxr.eu/api/youtube?url=${encodeURIComponent(candidateUrl)}&type=${neoType}&quality=${encodeURIComponent(neoQ)}&apikey=${encodeURIComponent(key)}`;
+          const neoRes = await fetch(neoEp, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+            signal: AbortSignal.timeout(6500)
+          });
+          if (!neoRes.ok) {
+            throw new Error(`HTTP ${neoRes.status}`);
+          }
+          const neoJson = await neoRes.json();
+          if (neoJson && neoJson.status && neoJson.data?.url) {
+            return {
+              success: true,
+              id: null,
+              downloadUrl: neoJson.data.url,
+              format: neoJson.data.quality || neoQ,
+              text: `Siap diunduh (${neoJson.data.quality || neoQ} via Server 1)!`
+            };
+          }
+          const msg = neoJson?.msg ? String(neoJson.msg) : 'No stream URL';
+          const fatal = /limit|habis|quota|invalid\s*apikey|apikey/i.test(msg);
+          const err: any = new Error(msg);
+          err.fatal = fatal;
+          throw err;
+        };
+
         for (const candidateUrl of urlCandidates) {
-          for (const neoQ of neoQualities) {
-            try {
-              const neoEp = `https://api.neoxr.eu/api/youtube?url=${encodeURIComponent(candidateUrl)}&type=${neoType}&quality=${encodeURIComponent(neoQ)}&apikey=${encodeURIComponent(key)}`;
-              const neoRes = await fetch(neoEp, {
-                headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-                signal: AbortSignal.timeout(10000)
-              });
-              if (neoRes.ok) {
-                const neoJson = await neoRes.json();
-                if (neoJson && neoJson.status && neoJson.data?.url) {
-                  return {
-                    success: true,
-                    id: null,
-                    downloadUrl: neoJson.data.url,
-                    format: neoJson.data.quality || neoQ,
-                    text: `Siap diunduh (${neoJson.data.quality || neoQ} via Server 1)!`
-                  };
+          const [primaryQ, ...fallbackQs] = neoQualities;
+          try {
+            return await queryNeo(candidateUrl, primaryQ);
+          } catch (primaryErr: any) {
+            lastMsg = primaryErr?.message || 'Timeout';
+            if (primaryErr?.fatal) {
+              throw new Error(`Server 1 limit/apikey (${lastMsg}).`);
+            }
+            if (fallbackQs.length > 0) {
+              try {
+                return await Promise.any(fallbackQs.map((q) => queryNeo(candidateUrl, q)));
+              } catch (aggErr: any) {
+                const firstErr = aggErr?.errors?.[0];
+                if (firstErr?.message) lastMsg = firstErr.message;
+                if (aggErr?.errors?.some((e: any) => e?.fatal)) {
+                  throw new Error(`Server 1 limit/apikey (${lastMsg}).`);
                 }
-                if (neoJson?.msg) {
-                  lastMsg = String(neoJson.msg);
-                }
-              } else {
-                lastMsg = `HTTP ${neoRes.status}`;
               }
-            } catch (err: any) {
-              lastMsg = err?.message || 'Timeout';
             }
           }
         }
@@ -1523,136 +2012,7 @@ async function startServer() {
         return;
       }
 
-      // Multi-Platform CDN Fetch Cascade (computed dynamically per candidate URL so retries get matching headers & cookies)
-      const getPlatformRefererForUrl = (candidateUrl: string): string => {
-        if (candidateUrl.includes('tikwm.com')) return 'https://www.tikwm.com/';
-        if (candidateUrl.includes('tikcdn.io') || candidateUrl.includes('ssstik')) return 'https://ssstik.io/';
-        if (candidateUrl.includes('tiktokcdn') || candidateUrl.includes('byteoversea') || candidateUrl.includes('ibyteimg')) return '';
-        if (candidateUrl.includes('tiktok.com')) return 'https://www.tiktok.com/';
-        if (platform === 'instagram' || candidateUrl.includes('instagram') || candidateUrl.includes('cdninstagram')) return 'https://www.instagram.com/';
-        if (candidateUrl.includes('facebook') || candidateUrl.includes('fbcdn')) return 'https://www.facebook.com/';
-        if (candidateUrl.includes('savetube')) return 'https://save-tube.com/';
-        if (candidateUrl.includes('minecnv.com') || candidateUrl.includes('cnvmp3.com')) return 'https://cnvmp3.com/';
-        if (
-          candidateUrl.includes('youtube') ||
-          candidateUrl.includes('googlevideo') ||
-          candidateUrl.includes('yt3.ggpht.com') ||
-          candidateUrl.includes('yt4.ggpht.com') ||
-          candidateUrl.includes('lh3.googleusercontent.com')
-        ) {
-          return 'https://www.youtube.com/';
-        }
-        if (candidateUrl.includes('pinterest') || candidateUrl.includes('pinimg')) return 'https://www.pinterest.com/';
-        if (candidateUrl.includes('terabox') || candidateUrl.includes('1024tera') || candidateUrl.includes('4funbox')) return 'https://www.terabox.app/';
-        if (candidateUrl.includes('snapcdn.app')) return 'https://dl.snapcdn.app/';
-        if (candidateUrl.includes('twimg.com') || candidateUrl.includes('twitter.com') || candidateUrl.includes('x.com')) return 'https://x.com/';
-        return '';
-      };
-
-      const buildFetchConfigsForUrl = (candidateUrl: string): Array<{ idx: number; headers: Record<string, string> }> => {
-        const ref = getPlatformRefererForUrl(candidateUrl);
-        const ttCookie = getTikTokCdnCookieForUrl(candidateUrl);
-        const configs: Array<{ idx: number; headers: Record<string, string> }> = [];
-
-        if (ttCookie) {
-          configs.push({
-            idx: 5,
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
-              'Accept': '*/*',
-              'Accept-Language': 'en-US,en;q=0.9',
-              'Referer': 'https://www.tiktok.com/',
-              'Origin': 'https://www.tiktok.com',
-              'Cookie': ttCookie
-            }
-          });
-        }
-
-        // Strategy 0: Clean Chrome without Sec-Fetch-Mode (safe across signed storage & Cloudflare Workers)
-        configs.push({
-          idx: 0,
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
-            'Accept': '*/*',
-            'Accept-Language': 'en-US,en;q=0.9'
-          }
-        });
-
-        // Strategy 1: With matched platform Referer
-        if (ref) {
-          configs.push({
-            idx: 1,
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
-              'Accept': '*/*',
-              'Referer': ref
-            }
-          });
-        }
-
-        // Strategy 2: Mobile Safari User-Agent
-        configs.push({
-          idx: 2,
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
-            'Accept': '*/*',
-            ...(ref ? { 'Referer': ref } : {})
-          }
-        });
-
-        // Strategy 3: Chrome with Sec-Fetch-Mode: no-cors
-        configs.push({
-          idx: 3,
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
-            'Accept': '*/*',
-            'Accept-Language': 'en-US,en;q=0.9',
-            'Sec-Fetch-Mode': 'no-cors'
-          }
-        });
-
-        // Strategy 4: Explicit TikTok Referer fallback for TikTok CDNs when empty referer fails
-        if (!ref && (candidateUrl.includes('tiktokcdn') || candidateUrl.includes('byteoversea') || candidateUrl.includes('ibyteimg'))) {
-          configs.push({
-            idx: 4,
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
-              'Accept': '*/*',
-              'Referer': 'https://www.tiktok.com/'
-            }
-          });
-        }
-
-        return configs;
-      };
-
-      const getHostKey = (u: string): string => {
-        try {
-          return new URL(u).hostname.toLowerCase();
-        } catch {
-          return '';
-        }
-      };
-
-      const getOrderedFetchConfigs = (u: string) => {
-        const candidateConfigs = buildFetchConfigsForUrl(u);
-        const host = getHostKey(u);
-        const preferredIdx = host ? winningStrategyByHost.get(host) : undefined;
-        if (preferredIdx === undefined) return candidateConfigs;
-        const preferred = candidateConfigs.find((c) => c.idx === preferredIdx);
-        if (!preferred) return candidateConfigs;
-        return [preferred, ...candidateConfigs.filter((c) => c.idx !== preferredIdx)];
-      };
-
-      const rememberWinningStrategy = (u: string, idx: number) => {
-        const host = getHostKey(u);
-        if (!host) return;
-        if (winningStrategyByHost.size > 300) {
-          const firstKey = winningStrategyByHost.keys().next().value;
-          if (firstKey) winningStrategyByHost.delete(firstKey);
-        }
-        winningStrategyByHost.set(host, idx);
-      };
+      // Multi-Platform CDN Fetch Cascade uses shared top-level CDN header helpers (hoisted in startServer)
 
       const wantsMp3Output = sanitizedFilename.toLowerCase().endsWith('.mp3');
       const resolvedTargetBitrate = normalizeTargetBitrate(req.query.bitrate, '192k');
@@ -1702,40 +2062,7 @@ async function startServer() {
         }
       }
 
-      const fetchWithHeaderTimeout = async (
-        target: string,
-        headers: Record<string, string>,
-        headerTimeoutMs = 9000,
-        method: 'GET' | 'HEAD' = 'GET',
-        externalSignal?: AbortSignal
-      ) => {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), headerTimeoutMs);
-        const onExternalAbort = () => controller.abort();
-        if (externalSignal) {
-          if (externalSignal.aborted) {
-            clearTimeout(timer);
-            controller.abort();
-          } else {
-            externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-          }
-        }
-        try {
-          const upstreamRes = await fetch(target, {
-            method,
-            headers,
-            redirect: 'follow',
-            signal: controller.signal
-          });
-          clearTimeout(timer);
-          if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
-          return upstreamRes;
-        } catch (err) {
-          clearTimeout(timer);
-          if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
-          throw err;
-        }
-      };
+      // Shared fetchWithHeaderTimeout is hoisted in startServer()
 
       const rawResParam = String(req.query.res || '').trim();
       const rawOriginalParam = String(req.query.original || '').toLowerCase().trim();
@@ -1932,7 +2259,7 @@ async function startServer() {
           if (!pendingMux) {
             pendingMux = (async () => {
               const fetchFullStreamBuffer = async (streamUrl: string): Promise<Buffer> => {
-                for (const cfg of getOrderedFetchConfigs(streamUrl)) {
+                for (const cfg of getOrderedFetchConfigs(streamUrl, platform)) {
                   try {
                     const candidate = await fetchWithHeaderTimeout(streamUrl, { ...cfg.headers }, 15000);
                     if (candidate.ok && candidate.body) {
@@ -2025,7 +2352,7 @@ async function startServer() {
       // Fast non-destructive Original / multi-res CDN prepare probe (HEAD + lightweight Range: bytes=0-1023 fallback)
       if (isPrepareOnly && !wantsMp3Output) {
         const probeOriginalStream = async (candidateTarget: string): Promise<{ ok: boolean; size?: number }> => {
-          for (const cfg of getOrderedFetchConfigs(candidateTarget)) {
+          for (const cfg of getOrderedFetchConfigs(candidateTarget, platform)) {
             try {
               const headRes = await fetchWithHeaderTimeout(candidateTarget, { ...cfg.headers }, 5000, 'HEAD');
               if (headRes.ok) {
@@ -2041,7 +2368,7 @@ async function startServer() {
             } catch {}
           }
 
-          for (const cfg of getOrderedFetchConfigs(candidateTarget)) {
+          for (const cfg of getOrderedFetchConfigs(candidateTarget, platform)) {
             try {
               const rangeRes = await fetchWithHeaderTimeout(
                 candidateTarget,
@@ -2135,7 +2462,7 @@ async function startServer() {
       let lastErrMsg = '';
 
       const tryFetchUpstream = async (candidateTarget: string): Promise<globalThis.Response | null> => {
-        const orderedConfigs = getOrderedFetchConfigs(candidateTarget);
+        const orderedConfigs = getOrderedFetchConfigs(candidateTarget, platform);
         let consecutiveNetworkErrors = 0;
 
         for (let attemptIdx = 0; attemptIdx < orderedConfigs.length; attemptIdx++) {

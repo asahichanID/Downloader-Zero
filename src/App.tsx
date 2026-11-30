@@ -11,7 +11,7 @@ import { PlatformCards } from './components/PlatformCards.tsx';
 import { TipPromoCard } from './components/TipPromoCard.tsx';
 import { HistorySection } from './components/HistorySection.tsx';
 import { BottomNavbar, type TabType } from './components/BottomNavbar.tsx';
-import { FormatSelectorModal, type InstantModalStage } from './components/FormatSelectorModal.tsx';
+import { FormatSelectorModal, type InstantModalStage, type InstantDownloadFileStats } from './components/FormatSelectorModal.tsx';
 import { FloatingVideoPlayer } from './components/FloatingVideoPlayer.tsx';
 import { FloatingSpotifyPlayer } from './components/FloatingSpotifyPlayer.tsx';
 import { FloatingPhotoViewer } from './components/FloatingPhotoViewer.tsx';
@@ -60,7 +60,8 @@ import type {
   MediaFormat,
   HistoryItem,
   ServerMode,
-  AudioTrack
+  AudioTrack,
+  SongInfo
 } from './types/index.ts';
 
 const PRESERVED_SESSION_KEY = 'dz_preserved_session_v1';
@@ -158,10 +159,15 @@ export default function App() {
   const [instantStatusText, setInstantStatusText] = useState<string>('');
   const [instantSelectedLabel, setInstantSelectedLabel] = useState<string>('');
   const [instantCompletedLabel, setInstantCompletedLabel] = useState<string>('');
-  const [instantCountdown, setInstantCountdown] = useState<number>(3);
   const [instantError, setInstantError] = useState<string | null>(null);
+  const [instantFileStats, setInstantFileStats] = useState<InstantDownloadFileStats | null>(null);
+  const [instantSongInfo, setInstantSongInfo] = useState<SongInfo | null>(null);
+  const [instantSongLoading, setInstantSongLoading] = useState<boolean>(false);
+  const [berandaSongLoading, setBerandaSongLoading] = useState<boolean>(false);
   const instantStageRef = useRef<InstantModalStage>('select');
   instantStageRef.current = instantStage;
+  const songDetectSeqRef = useRef<number>(0);
+  const instantActiveStreamRef = useRef<{ media: MediaMetadata; streamUrl: string; audioUrl?: string } | null>(null);
 
   // Extracted media metadata
   const [mediaData, setMediaData] = useState<MediaMetadata | null>(() => initialSnap?.mediaData || null);
@@ -525,6 +531,8 @@ export default function App() {
   }, [berandaStage]);
 
   const finishInstantDownloadReset = useCallback(() => {
+    songDetectSeqRef.current++;
+    instantActiveStreamRef.current = null;
     setIsFormatModalOpen(false);
     setInstantStage('select');
     setInstantProgress(0);
@@ -532,6 +540,9 @@ export default function App() {
     setInstantSelectedLabel('');
     setInstantCompletedLabel('');
     setInstantError(null);
+    setInstantFileStats(null);
+    setInstantSongInfo(null);
+    setInstantSongLoading(false);
     setBerandaStage('idle');
     setPreparedDownload(null);
     setMediaData(null);
@@ -543,25 +554,6 @@ export default function App() {
     setSelectedTeraboxFileIds([]);
     setSelectedSpotifyTrackId(null);
   }, []);
-
-  // Auto-return to initial Beranda view 3 seconds after Instant Download completes inside floating modal
-  useEffect(() => {
-    if (instantStage !== 'completed') return;
-
-    setInstantCountdown(3);
-    const interval = setInterval(() => {
-      setInstantCountdown((prev) => (prev > 1 ? prev - 1 : 1));
-    }, 1000);
-
-    const resetTimer = setTimeout(() => {
-      finishInstantDownloadReset();
-    }, 3000);
-
-    return () => {
-      clearInterval(interval);
-      clearTimeout(resetTimer);
-    };
-  }, [instantStage, finishInstantDownloadReset]);
 
   const extractCleanUrl = (raw: string): string => {
     const trimmed = (raw || '').trim();
@@ -829,6 +821,75 @@ export default function App() {
     }, 30000);
   };
 
+  const runUnifiedSongDetection = useCallback(async ({
+    media,
+    streamUrl,
+    audioUrl,
+    forceAudioScan = false,
+    forInstant = false
+  }: {
+    media: MediaMetadata;
+    streamUrl?: string;
+    audioUrl?: string;
+    forceAudioScan?: boolean;
+    forInstant?: boolean;
+  }): Promise<SongInfo | null> => {
+    if (!media || media.platform === 'spotify') {
+      return media?.songInfo || null;
+    }
+
+    const seq = ++songDetectSeqRef.current;
+    if (forInstant) {
+      setInstantSongLoading(true);
+    } else {
+      setBerandaSongLoading(true);
+    }
+
+    try {
+      const res = await fetch('/api/detect-song', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sourceUrl: media.url,
+          streamUrl: streamUrl || '',
+          audioUrl: audioUrl || '',
+          platform: media.platform,
+          title: media.title || '',
+          author: media.author || '',
+          metadataSongHint: media.songInfo,
+          forceAudioScan
+        })
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      if (!json?.success || !json?.songInfo) return null;
+      const detected: SongInfo = json.songInfo;
+
+      if (seq !== songDetectSeqRef.current) {
+        return detected;
+      }
+
+      if (forInstant) {
+        setInstantSongInfo(detected);
+      }
+      setMediaData((prev) => (prev && prev.url === media.url ? { ...prev, songInfo: detected } : prev));
+      setPreparedDownload((prev) =>
+        prev && prev.media.url === media.url
+          ? { ...prev, media: { ...prev.media, songInfo: detected } }
+          : prev
+      );
+      return detected;
+    } catch {
+      return null;
+    } finally {
+      if (forInstant) {
+        setInstantSongLoading(false);
+      } else {
+        setBerandaSongLoading(false);
+      }
+    }
+  }, []);
+
   const enterPreviewStage = (meta: MediaMetadata, fmt: MediaFormat, resolvedUrl: string) => {
     const ext = fmt.extension || (fmt.type === 'audio' ? 'mp3' : 'mp4');
     const previewProxyUrl = buildProxyHref(resolvedUrl, `preview.${ext}`, meta, true, undefined, fmt);
@@ -857,15 +918,37 @@ export default function App() {
     setDownloadProgress(100);
     setDownloadStatusText('');
     setBerandaStage('preview');
+
+    // Run unified cross-platform audio-content song recognition in the background when song attribution is missing
+    if (
+      fmt.type !== 'photos' &&
+      meta.platform !== 'spotify' &&
+      (!meta.songInfo || meta.songInfo.status !== 'detected')
+    ) {
+      void runUnifiedSongDetection({
+        media: meta,
+        streamUrl: resolvedUrl,
+        audioUrl: fmt.dashAudioUrl,
+        forInstant: false
+      });
+    }
   };
 
   const handleBackFromPreview = useCallback(() => {
+    songDetectSeqRef.current++;
+    setBerandaSongLoading(false);
     setBerandaStage((prev) => (prev === 'preview' ? 'idle' : prev));
     setErrorMessage(null);
     setDownloadStatusText('');
   }, []);
 
   const openAfterExtraction = (meta: MediaMetadata) => {
+    songDetectSeqRef.current++;
+    instantActiveStreamRef.current = null;
+    setInstantFileStats(null);
+    setInstantSongInfo(meta.songInfo || null);
+    setInstantSongLoading(false);
+    setBerandaSongLoading(false);
     setMediaData(meta);
     setSelectedPlatform(meta.platform);
     if (meta.platform === 'spotify') {
@@ -999,7 +1082,7 @@ export default function App() {
       }
       openAfterExtraction(meta);
     } catch (err: any) {
-      console.error('Extraction error:', err);
+      console.warn('Extraction notice:', err);
       const errMsg = err.message || 'Terjadi kesalahan saat memeriksa tautan.';
       setErrorMessage(errMsg);
       if (/limit|habis|server 1/i.test(errMsg)) {
@@ -1028,6 +1111,7 @@ export default function App() {
     const useInstantFlow = instantDownload;
 
     if (useInstantFlow) {
+      const startedAt = Date.now();
       const labelParts = [
         targetFormat.resolution || targetFormat.quality || '',
         targetFormat.type === 'audio'
@@ -1038,6 +1122,10 @@ export default function App() {
       ].filter(Boolean);
       setInstantSelectedLabel(labelParts.join(' · '));
       setInstantError(null);
+      setInstantFileStats(null);
+      setInstantSongInfo(mediaData.songInfo || null);
+      setInstantSongLoading(false);
+      instantActiveStreamRef.current = null;
       setInstantStage('processing');
 
       try {
@@ -1174,7 +1262,27 @@ export default function App() {
         setInstantProgress(50);
         setInstantStatusText('Mengunduh berkas media asli...');
 
-        const { completedLabel: doneLabel } = await executeSingleMediaDownload({
+        instantActiveStreamRef.current = {
+          media: activeMedia,
+          streamUrl: finalUrl,
+          audioUrl: resolvedFormat.dashAudioUrl
+        };
+
+        // Run unified audio-content song detection concurrently with the file download
+        if (
+          resolvedFormat.type !== 'photos' &&
+          activeMedia.platform !== 'spotify' &&
+          (!activeMedia.songInfo || activeMedia.songInfo.status !== 'detected' || activeMedia.songInfo.confidence !== 'high')
+        ) {
+          void runUnifiedSongDetection({
+            media: activeMedia,
+            streamUrl: finalUrl,
+            audioUrl: resolvedFormat.dashAudioUrl,
+            forInstant: true
+          });
+        }
+
+        const dlResult = await executeSingleMediaDownload({
           media: activeMedia,
           targetFormat: resolvedFormat,
           resolvedUrl: finalUrl,
@@ -1183,9 +1291,17 @@ export default function App() {
           onStatusText: setInstantStatusText
         });
 
+        const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000).toFixed(1);
+        setInstantFileStats({
+          filesize: dlResult.filesize,
+          filesizeBytes: dlResult.filesizeBytes,
+          resolution: dlResult.resolution,
+          extension: dlResult.extension,
+          elapsedSec
+        });
         setInstantProgress(100);
         setInstantStatusText('Berkas asli berhasil diunduh!');
-        setInstantCompletedLabel(doneLabel);
+        setInstantCompletedLabel(dlResult.completedLabel);
         setInstantStage('completed');
       } catch (err: any) {
         console.error('Instant download error:', err);
@@ -1741,7 +1857,7 @@ export default function App() {
     startPct?: number;
     onProgress: (pct: number) => void;
     onStatusText: (text: string) => void;
-  }): Promise<{ completedLabel: string }> => {
+  }): Promise<{ completedLabel: string; filesize: string; filesizeBytes: number; extension: string; resolution: string }> => {
     const activePhotoSlideImages = media.images;
     const selectedTrack =
       media.platform === 'spotify' && media.tracks && media.tracks.length > 0
@@ -1805,6 +1921,10 @@ export default function App() {
       const finalThumbnail =
         effectiveThumb || (media.platform === 'spotify' ? 'https://open.spotifycdn.com/cdn/images/favicon.0f31d2ea.ico' : '');
 
+      const formattedSize = formatBytes(mediaBlob.size);
+      const resolvedQualityLabel = effectiveFormatForHistory.quality || (targetFormat.type === 'audio' ? `${selectedAudioQuality} kbps` : selectedVideoRes);
+      const resolvedResLabel = effectiveFormatForHistory.resolution || (targetFormat.type === 'audio' ? `${selectedAudioQuality} kbps` : selectedVideoRes);
+
       await saveDownloadedMedia({
         sourceUrl: media.url,
         platform: media.platform,
@@ -1815,14 +1935,15 @@ export default function App() {
         thumbnail: finalThumbnail,
         duration: effectiveDuration,
         durationFormatted: effectiveDurationFmt,
-        quality: effectiveFormatForHistory.quality || (targetFormat.type === 'audio' ? `${selectedAudioQuality} kbps` : selectedVideoRes),
-        resolution: effectiveFormatForHistory.resolution || (targetFormat.type === 'audio' ? `${selectedAudioQuality} kbps` : selectedVideoRes),
+        quality: resolvedQualityLabel,
+        resolution: resolvedResLabel,
         mediaType: targetFormat.type,
         extension: ext as any,
         filename,
-        filesize: formatBytes(mediaBlob.size),
+        filesize: formattedSize,
         filesizeBytes: mediaBlob.size,
         downloadUrl: effectiveUrl,
+        songInfo: media.songInfo,
         blob: mediaBlob
       });
       await loadHistory();
@@ -1845,7 +1966,11 @@ export default function App() {
           ? 'Audio Terunduh!'
           : targetFormat.type === 'photos'
             ? 'Foto Terunduh!'
-            : 'Video Terunduh!'
+            : 'Video Terunduh!',
+      filesize: formatBytes(mediaBlob.size),
+      filesizeBytes: mediaBlob.size,
+      extension: ext,
+      resolution: effectiveFormatForHistory.resolution || (targetFormat.type === 'audio' ? `${selectedAudioQuality} kbps` : selectedVideoRes)
     };
   };
 
@@ -2329,6 +2454,17 @@ export default function App() {
                 onDownloadSingleSpotifyTrack={handleDownloadSingleSpotifyTrack}
                 onDownloadAllSpotifyZip={handleDownloadAllSpotifyZip}
                 onDownloadSinglePhoto={handleDownloadSingleSlidePhoto}
+                songLoading={berandaSongLoading}
+                onDetectSong={() => {
+                  if (!preparedDownload) return;
+                  void runUnifiedSongDetection({
+                    media: preparedDownload.media,
+                    streamUrl: preparedDownload.resolvedUrl,
+                    audioUrl: preparedDownload.format.dashAudioUrl,
+                    forceAudioScan: true,
+                    forInstant: false
+                  });
+                }}
                 onClickDownload={handleExecuteActualDownload}
                 onBackToHome={handleBackFromPreview}
               />
@@ -2448,8 +2584,21 @@ export default function App() {
           instantStatusText={instantStatusText}
           instantSelectedLabel={instantSelectedLabel}
           instantCompletedLabel={instantCompletedLabel}
-          instantCountdown={instantCountdown}
           instantError={instantError}
+          instantFileStats={instantFileStats}
+          instantSongInfo={instantSongInfo}
+          instantSongLoading={instantSongLoading}
+          onRetrySongDetect={() => {
+            const snap = instantActiveStreamRef.current;
+            if (!snap) return;
+            void runUnifiedSongDetection({
+              media: snap.media,
+              streamUrl: snap.streamUrl,
+              audioUrl: snap.audioUrl,
+              forceAudioScan: true,
+              forInstant: true
+            });
+          }}
           onBackToFormatSelect={handleBackToFormatSelect}
           onCompleteFinish={finishInstantDownloadReset}
         />

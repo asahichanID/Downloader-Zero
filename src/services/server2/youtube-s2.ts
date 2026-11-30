@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { MediaMetadata, MediaFormat } from '../../types/index.ts';
+import type { MediaMetadata, MediaFormat, SongInfo } from '../../types/index.ts';
+import { buildMetadataSongHint } from '../songHints.ts';
 
 const SAVETUBE_SECRET_HEX = 'C5D58EF67A7584E4A29F6C35BBC4EB12';
 const FALLBACK_CDNS = ['cdn403.savetube.vip', 'cdn400.savetube.vip', 'cdn406.savetube.vip', 'cdn401.savetube.vip'];
@@ -678,49 +679,49 @@ async function fetchSaveTubeInfo(
     : rawCandidates
   ).slice(0, 2);
 
-  let lastErr = '';
-  for (const cdn of cdnCandidates) {
-    try {
-      const res = await fetch(`https://${cdn}/v2/info`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'User-Agent': 'Mozilla/5.0 (Linux; Android 12; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36',
-          'Referer': 'https://save-tube.com/',
-          'Origin': 'https://save-tube.com'
-        },
-        body: JSON.stringify({ url: canonicalUrl }),
-        signal: AbortSignal.timeout(5000)
-      });
+  const queryCdn = async (cdn: string): Promise<{ cdn: string; info: SaveTubeInfo }> => {
+    const res = await fetch(`https://${cdn}/v2/info`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 12; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36',
+        'Referer': 'https://save-tube.com/',
+        'Origin': 'https://save-tube.com'
+      },
+      body: JSON.stringify({ url: canonicalUrl }),
+      signal: AbortSignal.timeout(4500)
+    });
 
-      if (!res.ok) {
-        lastErr = `HTTP ${res.status} (${cdn})`;
-        continue;
-      }
-
-      const json = await res.json();
-      if (json?.status && typeof json?.data === 'string' && json.data.length > 16) {
-        const info = await decryptSaveTubePayload(json.data);
-        if (info?.key) {
-          saveTubeCooldownUntil = 0;
-          cachedCdnHost = { host: cdn, expiresAt: Date.now() + 5 * 60 * 1000 };
-          if (videoId) {
-            infoCache.set(videoId, { cdn, info, expiresAt: Date.now() + 4 * 60 * 1000 });
-          }
-          return { cdn, info };
-        }
-      }
-      lastErr = json?.message || `Payload invalid (${cdn})`;
-    } catch (e: any) {
-      lastErr = e?.message || `Timeout (${cdn})`;
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} (${cdn})`);
     }
-  }
 
-  saveTubeCooldownUntil = Date.now() + 2 * 60 * 1000;
-  throw new Error(lastErr ? `Server 2 YouTube gagal mengambil info video (${lastErr}).` : 'Server 2 YouTube tidak tersedia.');
+    const json = await res.json();
+    if (json?.status && typeof json?.data === 'string' && json.data.length > 16) {
+      const info = await decryptSaveTubePayload(json.data);
+      if (info?.key) {
+        return { cdn, info };
+      }
+    }
+    throw new Error(json?.message || `Payload invalid (${cdn})`);
+  };
+
+  try {
+    const winner = await Promise.any(cdnCandidates.map((cdn) => queryCdn(cdn)));
+    saveTubeCooldownUntil = 0;
+    cachedCdnHost = { host: winner.cdn, expiresAt: Date.now() + 5 * 60 * 1000 };
+    if (videoId) {
+      infoCache.set(videoId, { cdn: winner.cdn, info: winner.info, expiresAt: Date.now() + 4 * 60 * 1000 });
+    }
+    return winner;
+  } catch (aggErr: any) {
+    saveTubeCooldownUntil = Date.now() + 2 * 60 * 1000;
+    const firstMsg = aggErr?.errors?.[0]?.message || aggErr?.message || '';
+    throw new Error(firstMsg ? `Server 2 YouTube gagal mengambil info video (${firstMsg}).` : 'Server 2 YouTube tidak tersedia.');
+  }
 }
 
-async function fetchYouTubePageEnrichment(canonicalUrl: string, videoId: string): Promise<{
+export interface YouTubePageEnrichment {
   title?: string;
   author?: string;
   authorUrl?: string;
@@ -729,23 +730,26 @@ async function fetchYouTubePageEnrichment(canonicalUrl: string, videoId: string)
   views?: string;
   likes?: string;
   comments?: string;
-}> {
-  const result: {
-    title?: string;
-    author?: string;
-    authorUrl?: string;
-    thumbnail?: string;
-    duration?: number;
-    views?: string;
-    likes?: string;
-    comments?: string;
-  } = {};
+  songInfo?: SongInfo;
+}
+
+const ytPageEnrichmentCache = new Map<string, { data: YouTubePageEnrichment; expiresAt: number }>();
+
+export async function fetchYouTubePageEnrichment(canonicalUrl: string, videoId: string): Promise<YouTubePageEnrichment> {
+  if (videoId) {
+    const cached = ytPageEnrichmentCache.get(videoId);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.data;
+    }
+  }
+
+  const result: YouTubePageEnrichment = {};
 
   await Promise.allSettled([
     (async () => {
       const oeRes = await fetch(
         `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`,
-        { signal: AbortSignal.timeout(4500) }
+        { signal: AbortSignal.timeout(4000) }
       );
       if (oeRes.ok) {
         const oe = await oeRes.json();
@@ -762,7 +766,7 @@ async function fetchYouTubePageEnrichment(canonicalUrl: string, videoId: string)
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
           'Accept-Language': 'en-US,en;q=0.9'
         },
-        signal: AbortSignal.timeout(5000)
+        signal: AbortSignal.timeout(4500)
       });
       if (watchRes.ok) {
         const html = await watchRes.text();
@@ -788,9 +792,38 @@ async function fetchYouTubePageEnrichment(canonicalUrl: string, videoId: string)
           html.match(/"commentCount":\{"simpleText":"([^"]+)"\}/) ||
           html.match(/"commentsEntryPointHeaderRenderer":\{.*?"commentCount":\{"simpleText":"([^"]+)"\}/);
         if (cMatch?.[1]) result.comments = cMatch[1].trim();
+
+        // Extract official YouTube Music attribute card ("Music in this video") if embedded in watch HTML
+        const attrMatch = html.match(
+          /"videoAttributeViewModel":\{[^}]*?"title":"([^"\\]{2,120})","subtitle":"([^"\\]{1,100})"/
+        );
+        const songMetaMatch =
+          html.match(/"title":\{"simpleText":"Song"\},"contents":\[\{"simpleText":"([^"\\]{2,120})"\}\].*?"title":\{"simpleText":"Artist"\},"contents":\[\{"simpleText":"([^"\\]{1,100})"\}\]/s) ||
+          html.match(/"title":\{"simpleText":"Music"\},"contents":\[\{"simpleText":"([^"\\]{2,120})"\}\]/);
+
+        const rawSongTitle = attrMatch?.[1] || songMetaMatch?.[1];
+        const rawSongArtist = attrMatch?.[2] || songMetaMatch?.[2];
+        if (rawSongTitle) {
+          const hint = buildMetadataSongHint({
+            rawTitle: rawSongTitle,
+            rawArtist: rawSongArtist,
+            creatorHint: result.author
+          });
+          if (hint) {
+            result.songInfo = hint;
+          }
+        }
       }
     })()
   ]);
+
+  if (videoId && (result.title || result.views || result.duration)) {
+    if (ytPageEnrichmentCache.size > 120) {
+      const firstKey = ytPageEnrichmentCache.keys().next().value;
+      if (firstKey) ytPageEnrichmentCache.delete(firstKey);
+    }
+    ytPageEnrichmentCache.set(videoId, { data: result, expiresAt: Date.now() + 4 * 60 * 1000 });
+  }
 
   return result;
 }
@@ -849,15 +882,14 @@ export async function scrapeYouTubeServer2(rawUrl: string): Promise<MediaMetadat
     throw new Error('Link YouTube tidak valid. Gunakan link video, Shorts, youtu.be, atau Postingan Komunitas YouTube.');
   }
 
-  // Run SaveTube (if not on cooldown), CNV engine info, Clipto format discovery, and YouTube page enrichment in parallel
-  const [saveTubeOutcome, cnvOutcome, cliptoOutcome, pageMeta] = await Promise.all([
-    fetchSaveTubeInfo(canonicalUrl, videoId).catch((err) => ({ error: err })),
-    fetchCnvVideoData(canonicalUrl, videoId).catch((err) => ({ error: err })),
-    fetchCliptoYouTubeInfo(canonicalUrl, videoId).catch(() => null),
-    fetchYouTubePageEnrichment(canonicalUrl, videoId)
-  ]);
+  // Start SaveTube + PageEnrichment in parallel; only wait on CNV/Clipto if SaveTube doesn't immediately resolve
+  const saveTubePromise = fetchSaveTubeInfo(canonicalUrl, videoId).catch((err) => ({ error: err }));
+  const pageMetaPromise = fetchYouTubePageEnrichment(canonicalUrl, videoId);
+  const cliptoPromise = fetchCliptoYouTubeInfo(canonicalUrl, videoId).catch(() => null);
 
-  // Prefer SaveTube when healthy
+  const [saveTubeOutcome, pageMeta] = await Promise.all([saveTubePromise, pageMetaPromise]);
+
+  // Fast path: SaveTube responded cleanly without waiting for 9s CNV fallback
   if (saveTubeOutcome && !('error' in saveTubeOutcome) && saveTubeOutcome.info) {
     const info = saveTubeOutcome.info;
     const rawVideoFormats = Array.isArray(info.video_formats) ? info.video_formats : [];
@@ -893,7 +925,7 @@ export async function scrapeYouTubeServer2(rawUrl: string): Promise<MediaMetadat
 
     if (formats.length > 0 || (Array.isArray(info.audio_formats) && info.audio_formats.length > 0)) {
       formats.push(...buildAudioFormats());
-      const durationSec = Number(info.duration) || Number(cliptoOutcome?.duration) || pageMeta.duration || 0;
+      const durationSec = Number(info.duration) || pageMeta.duration || 0;
       const durationFormatted =
         info.durationLabel || (durationSec > 0 ? formatDuration(durationSec) : '03:30');
 
@@ -901,19 +933,19 @@ export async function scrapeYouTubeServer2(rawUrl: string): Promise<MediaMetadat
         id: videoId,
         url: canonicalUrl,
         platform: 'youtube',
-        title: pageMeta.title || info.title || cliptoOutcome?.title || 'YouTube Video',
-        author: pageMeta.author || cliptoOutcome?.author || 'YouTube Channel',
+        title: pageMeta.title || info.title || 'YouTube Video',
+        author: pageMeta.author || 'YouTube Channel',
         authorUrl: pageMeta.authorUrl,
         thumbnail:
           info.thumbnail ||
           pageMeta.thumbnail ||
-          cliptoOutcome?.thumbnail ||
           `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
         duration: durationSec || 210,
         durationFormatted,
         views: pageMeta.views,
         likes: pageMeta.likes,
         comments: pageMeta.comments,
+        ...(pageMeta.songInfo ? { songInfo: pageMeta.songInfo } : {}),
         formats,
         source: 'Server 2 YouTube Scraper',
         createdAt: new Date().toISOString()
@@ -921,7 +953,12 @@ export async function scrapeYouTubeServer2(rawUrl: string): Promise<MediaMetadat
     }
   }
 
-  // Fallback: CNV + Clipto Keyless YouTube Engine
+  // Fallback: CNV + Clipto Keyless YouTube Engine (only reached if SaveTube is down/on cooldown)
+  const [cnvOutcome, cliptoOutcome] = await Promise.all([
+    fetchCnvVideoData(canonicalUrl, videoId).catch((err) => ({ error: err })),
+    cliptoPromise
+  ]);
+
   if (!cnvOutcome || 'error' in cnvOutcome) {
     const stErr = saveTubeOutcome && 'error' in saveTubeOutcome ? (saveTubeOutcome.error as Error)?.message : '';
     const cnvErr = cnvOutcome && 'error' in cnvOutcome ? (cnvOutcome.error as Error)?.message : '';
@@ -988,6 +1025,7 @@ export async function scrapeYouTubeServer2(rawUrl: string): Promise<MediaMetadat
     views: pageMeta.views,
     likes: pageMeta.likes,
     comments: pageMeta.comments,
+    ...(pageMeta.songInfo ? { songInfo: pageMeta.songInfo } : {}),
     formats,
     source: 'Server 2 YouTube Scraper',
     createdAt: new Date().toISOString()

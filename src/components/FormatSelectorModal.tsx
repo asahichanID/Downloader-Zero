@@ -13,12 +13,26 @@ import {
   Loader2,
   CheckCircle2,
   AlertCircle,
-  RotateCcw
+  RotateCcw,
+  Eye,
+  Heart,
+  MessageCircle,
+  Clock,
+  FileCheck,
+  RefreshCw
 } from 'lucide-react';
-import type { MediaMetadata, MediaFormat, MediaType } from '../types/index.ts';
-import { formatDuration, formatBytes } from '../services/scraper.ts';
+import type { MediaMetadata, MediaFormat, MediaType, SongInfo } from '../types/index.ts';
+import { formatDuration, formatBytes, formatCount } from '../services/scraper.ts';
 
 export type InstantModalStage = 'select' | 'processing' | 'completed' | 'error';
+
+export interface InstantDownloadFileStats {
+  filesize: string;
+  filesizeBytes: number;
+  resolution: string;
+  extension: string;
+  elapsedSec: string;
+}
 
 interface FormatSelectorModalProps {
   isOpen: boolean;
@@ -40,6 +54,10 @@ interface FormatSelectorModalProps {
   instantCompletedLabel?: string;
   instantCountdown?: number;
   instantError?: string | null;
+  instantFileStats?: InstantDownloadFileStats | null;
+  instantSongInfo?: SongInfo | null;
+  instantSongLoading?: boolean;
+  onRetrySongDetect?: () => void;
   onBackToFormatSelect?: () => void;
   onCompleteFinish?: () => void;
 }
@@ -62,8 +80,12 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
   instantStatusText = '',
   instantSelectedLabel = '',
   instantCompletedLabel = '',
-  instantCountdown = 3,
+  instantCountdown: _instantCountdown = 3,
   instantError = null,
+  instantFileStats = null,
+  instantSongInfo = null,
+  instantSongLoading = false,
+  onRetrySongDetect,
   onBackToFormatSelect,
   onCompleteFinish
 }) => {
@@ -682,37 +704,182 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
               </div>
             </div>
           ) : activeStage === 'completed' ? (
-            <div className="py-6 flex flex-col items-center text-center space-y-4">
-              <div className="w-16 h-16 rounded-full bg-emerald-100 dark:bg-emerald-500/20 border border-emerald-300 dark:border-emerald-400/40 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shadow-lg shadow-emerald-500/20">
-                <CheckCircle2 className="w-9 h-9 stroke-[2.2]" />
-              </div>
+            (() => {
+              const effectiveSong: SongInfo | null = instantSongInfo || media.songInfo || null;
+              const statsExt = (instantFileStats?.extension || 'mp4').toUpperCase();
+              const statsRes = instantFileStats?.resolution || instantSelectedLabel || '-';
+              const statsSize = instantFileStats?.filesize || '-';
+              const statsElapsed = instantFileStats?.elapsedSec ? `${instantFileStats.elapsedSec} dtk` : null;
 
-              <div className="space-y-1 max-w-sm">
-                <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
-                  {instantCompletedLabel || 'Unduhan Selesai!'}
-                </h3>
-                <p className="text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 line-clamp-2">
-                  {media.title || 'Media berhasil disimpan'}
-                </p>
-                {instantSelectedLabel && (
-                  <p className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                    {instantSelectedLabel}
-                  </p>
-                )}
-              </div>
+              return (
+                <div className="overflow-y-auto max-h-[75vh] pr-1 py-3 space-y-3.5">
+                  {/* Completion Banner */}
+                  <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-emerald-50/90 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-400/30">
+                    <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 dark:bg-emerald-400/20 border border-emerald-300 dark:border-emerald-400/40 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
+                      <CheckCircle2 className="w-6 h-6 stroke-[2.3]" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white leading-tight">
+                        {instantCompletedLabel || 'Media Berhasil Diunduh!'}
+                      </h3>
+                      <p className="text-xs font-medium text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                        {media.title || 'Media berhasil disimpan ke perangkat'}
+                      </p>
+                      {media.author && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {media.author} · <span className="uppercase">{media.platform}</span>
+                        </p>
+                      )}
+                    </div>
+                  </div>
 
-              <div className="px-4 py-2 rounded-full bg-slate-100 dark:bg-[#050e24] border border-slate-200 dark:border-blue-900/60 text-xs font-semibold text-slate-600 dark:text-cyan-300">
-                Kembali ke Beranda dalam {instantCountdown} detik...
-              </div>
+                  {/* Downloaded File Statistics */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0c1e42] border border-slate-200/80 dark:border-blue-500/20 text-center">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                        Kualitas
+                      </span>
+                      <span className="text-xs font-extrabold text-slate-900 dark:text-white mt-0.5 block truncate">
+                        {statsRes}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0c1e42] border border-slate-200/80 dark:border-blue-500/20 text-center">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                        Ukuran File
+                      </span>
+                      <span className="text-xs font-extrabold font-mono text-sky-600 dark:text-cyan-400 mt-0.5 block truncate">
+                        {statsSize}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0c1e42] border border-slate-200/80 dark:border-blue-500/20 text-center">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                        Format
+                      </span>
+                      <span className="text-xs font-extrabold font-mono text-slate-900 dark:text-white mt-0.5 inline-flex items-center gap-1">
+                        <FileCheck className="w-3 h-3 text-emerald-500" />
+                        {statsExt}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0c1e42] border border-slate-200/80 dark:border-blue-500/20 text-center">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                        {statsElapsed ? 'Waktu Proses' : 'Durasi'}
+                      </span>
+                      <span className="text-xs font-extrabold font-mono text-slate-900 dark:text-white mt-0.5 inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3 text-sky-500 dark:text-cyan-400" />
+                        {statsElapsed || displayDuration || '-'}
+                      </span>
+                    </div>
+                  </div>
 
-              <button
-                type="button"
-                onClick={handleDismiss}
-                className="w-full py-3.5 rounded-full bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-white font-bold text-sm shadow-lg shadow-emerald-500/25 active:scale-[0.98] transition-transform cursor-pointer"
-              >
-                Selesai Sekarang
-              </button>
-            </div>
+                  {/* Media Engagement Statistics */}
+                  <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-blue-800/60 rounded-2xl bg-slate-50/90 dark:bg-[#091635]/90 border border-slate-200 dark:border-blue-500/20">
+                    <div className="py-2.5 px-2 flex flex-col items-center text-center gap-0.5">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        <Eye className="w-3 h-3 text-sky-600 dark:text-cyan-400" />
+                        Views
+                      </span>
+                      <span className="text-xs sm:text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
+                        {formatCount(media.views)}
+                      </span>
+                    </div>
+                    <div className="py-2.5 px-2 flex flex-col items-center text-center gap-0.5">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        <Heart className="w-3 h-3 text-rose-500 dark:text-rose-400" />
+                        Like
+                      </span>
+                      <span className="text-xs sm:text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
+                        {formatCount(media.likes)}
+                      </span>
+                    </div>
+                    <div className="py-2.5 px-2 flex flex-col items-center text-center gap-0.5">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        <MessageCircle className="w-3 h-3 text-amber-500 dark:text-amber-400" />
+                        Komen
+                      </span>
+                      <span className="text-xs sm:text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
+                        {formatCount(media.comments)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Unified Video Audio Song Recognition Card */}
+                  <div className="p-3.5 rounded-2xl bg-gradient-to-br from-sky-50/90 via-indigo-50/60 to-cyan-50/80 dark:from-[#0c1e45] dark:via-[#0b193c] dark:to-[#081b38] border border-sky-200/90 dark:border-cyan-500/25 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Music className="w-3.5 h-3.5 text-sky-600 dark:text-cyan-400" />
+                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-cyan-300">
+                          Lagu dari Isi Video
+                        </span>
+                      </div>
+                      {!instantSongLoading && onRetrySongDetect && (
+                        <button
+                          type="button"
+                          onClick={onRetrySongDetect}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/80 dark:bg-slate-900/60 hover:bg-white dark:hover:bg-slate-800 border border-sky-200 dark:border-cyan-500/30 text-[10px] font-bold text-sky-700 dark:text-cyan-300 cursor-pointer transition-colors"
+                        >
+                          <RefreshCw className="w-2.5 h-2.5" />
+                          <span>Pindai Audio</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {instantSongLoading ? (
+                      <div className="flex items-center gap-2.5 py-1">
+                        <Loader2 className="w-4 h-4 text-sky-600 dark:text-cyan-400 animate-spin shrink-0" />
+                        <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                          Mengenali judul lagu dari isi audio video...
+                        </span>
+                      </div>
+                    ) : effectiveSong?.status === 'detected' && effectiveSong.title ? (
+                      <div className="flex items-center gap-3">
+                        {effectiveSong.cover ? (
+                          <img
+                            src={effectiveSong.cover}
+                            alt={effectiveSong.title}
+                            referrerPolicy="no-referrer"
+                            className="w-11 h-11 rounded-xl object-cover border border-sky-200 dark:border-white/15 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-sky-500 to-cyan-500 flex items-center justify-center text-white shrink-0 shadow-sm">
+                            <Disc className="w-5 h-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                            {effectiveSong.title}
+                          </p>
+                          <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate">
+                            {effectiveSong.artist || 'Artis Tidak Diketahui'}
+                            {effectiveSong.album ? ` · ${effectiveSong.album}` : ''}
+                          </p>
+                          <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-emerald-100/90 dark:bg-emerald-500/20 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                            {effectiveSong.method === 'audio-content'
+                              ? 'Terdeteksi dari Audio Video'
+                              : effectiveSong.method === 'catalog'
+                                ? 'Terverifikasi Katalog'
+                                : 'Dari Metadata Lagu'}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-600 dark:text-slate-300/90 leading-relaxed">
+                        {effectiveSong?.status === 'no_song'
+                          ? (effectiveSong.reason || 'Tidak ada lagu terdeteksi (audio original atau percakapan).')
+                          : effectiveSong?.reason || 'Judul lagu belum terdeteksi. Klik "Pindai Audio" untuk memindai isi video.'}
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleDismiss}
+                    className="w-full py-3.5 rounded-full bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-white font-bold text-sm shadow-lg shadow-emerald-500/25 active:scale-[0.98] transition-transform cursor-pointer"
+                  >
+                    Selesai &amp; Tutup
+                  </button>
+                </div>
+              );
+            })()
           ) : activeStage === 'error' ? (
             <div className="py-5 space-y-4">
               <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/30 flex items-start gap-3">

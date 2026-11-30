@@ -22,7 +22,8 @@ import {
   Check,
   Clock,
   AlertCircle,
-  Disc3
+  Disc3,
+  RefreshCw
 } from 'lucide-react';
 import type { MediaMetadata, MediaFormat, TeraboxFile, AudioTrack, ServerMode } from '../types/index.ts';
 import { formatCount } from '../services/scraper.ts';
@@ -56,6 +57,8 @@ interface BerandaResultViewProps {
   onDownloadSingleSpotifyTrack?: (track: AudioTrack) => void;
   onDownloadAllSpotifyZip?: () => void;
   onDownloadSinglePhoto?: (photoUrl: string, slideIndex: number) => void;
+  songLoading?: boolean;
+  onDetectSong?: () => void;
   onClickDownload: () => void;
   onBackToHome: () => void;
 }
@@ -298,6 +301,8 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   onDownloadSingleSpotifyTrack,
   onDownloadAllSpotifyZip,
   onDownloadSinglePhoto,
+  songLoading = false,
+  onDetectSong,
   onClickDownload,
   onBackToHome
 }) => {
@@ -900,6 +905,76 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
             )}
           </div>
         </div>
+
+        {/* Unified Cross-Platform Video Audio Song Attribution Strip */}
+        {!isSpotify && effectiveMediaType !== 'photos' && (songLoading || media.songInfo || onDetectSong) && (
+          <div className="p-3 sm:p-3.5 rounded-2xl bg-gradient-to-r from-sky-50/90 via-indigo-50/60 to-cyan-50/85 dark:from-[#0b1b40] dark:via-[#0a1839] dark:to-[#081a38] border border-sky-200/80 dark:border-cyan-500/25 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              {songLoading ? (
+                <div className="w-10 h-10 rounded-xl bg-sky-100 dark:bg-cyan-500/15 border border-sky-200 dark:border-cyan-400/30 flex items-center justify-center shrink-0">
+                  <Loader2 className="w-4 h-4 text-sky-600 dark:text-cyan-400 animate-spin" />
+                </div>
+              ) : media.songInfo?.status === 'detected' && media.songInfo.cover ? (
+                <img
+                  src={media.songInfo.cover}
+                  alt={media.songInfo.title || 'Lagu'}
+                  referrerPolicy="no-referrer"
+                  className="w-10 h-10 rounded-xl object-cover border border-sky-200 dark:border-white/15 shrink-0"
+                />
+              ) : (
+                <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-500 to-cyan-500 flex items-center justify-center text-white shrink-0 shadow-sm">
+                  <Music className="w-4 h-4" />
+                </div>
+              )}
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-cyan-300">
+                    Lagu dalam Video
+                  </span>
+                  {media.songInfo?.status === 'detected' && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-100/90 dark:bg-emerald-500/20 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                      {media.songInfo.method === 'audio-content'
+                        ? 'Dari Audio Video'
+                        : media.songInfo.method === 'catalog'
+                          ? 'Terverifikasi'
+                          : 'Metadata'}
+                    </span>
+                  )}
+                </div>
+                {songLoading ? (
+                  <p className="text-xs font-medium text-slate-600 dark:text-slate-300 truncate mt-0.5">
+                    Memindai audio untuk mengenali judul lagu...
+                  </p>
+                ) : media.songInfo?.status === 'detected' && media.songInfo.title ? (
+                  <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                    {media.songInfo.title}
+                    {media.songInfo.artist ? (
+                      <span className="font-medium text-slate-600 dark:text-slate-300"> · {media.songInfo.artist}</span>
+                    ) : null}
+                  </p>
+                ) : (
+                  <p className="text-xs text-slate-600 dark:text-slate-300/90 truncate mt-0.5">
+                    {media.songInfo?.status === 'no_song'
+                      ? (media.songInfo.reason || 'Audio original / tidak ada lagu terdeteksi')
+                      : (media.songInfo?.reason || 'Ketuk Pindai Audio untuk deteksi lagu dari isi video')}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {!songLoading && onDetectSong && (
+              <button
+                type="button"
+                onClick={onDetectSong}
+                className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/90 dark:bg-slate-900/70 hover:bg-white dark:hover:bg-slate-800 border border-sky-200 dark:border-cyan-500/30 text-[11px] font-bold text-sky-700 dark:text-cyan-300 cursor-pointer transition-colors"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>{media.songInfo?.status === 'detected' ? 'Pindai Ulang' : 'Pindai Audio'}</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Sleek Unified Metric Strip with Hairline Dividers */}
         <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-blue-800/60 rounded-2xl bg-white/90 dark:bg-[#091635]/90 border border-slate-200/90 dark:border-blue-500/20 shadow-sm">

@@ -55,6 +55,17 @@ export interface TeraboxFile {
   mediaType: 'video' | 'audio' | 'photos' | 'file';
 }
 
+export interface SongInfo {
+  status: 'detected' | 'no_song' | 'unavailable' | 'error';
+  title?: string;
+  artist?: string;
+  album?: string;
+  cover?: string;
+  confidence?: 'high' | 'medium' | 'low';
+  method?: 'audio-content' | 'metadata' | 'catalog';
+  reason?: string;
+}
+
 export interface MediaMetadata {
   id: string;
   url: string;
@@ -72,6 +83,7 @@ export interface MediaMetadata {
   views?: number | string;
   likes?: number | string;
   comments?: number | string;
+  songInfo?: SongInfo;
   formats: MediaFormat[];
   images?: string[];
   photoVariants?: PhotoResolutionVariant[];
@@ -105,6 +117,7 @@ export interface HistoryItem {
   author: string;
   artist?: string;
   album?: string;
+  songInfo?: SongInfo;
   thumbnail: string;
   duration?: number;
   durationFormatted?: string;

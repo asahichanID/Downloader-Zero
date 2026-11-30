@@ -1,4 +1,4 @@
-import type { PlatformType, ServerMode, MediaFormat, MediaMetadata, AudioTrack, TeraboxFile } from '../types/index.ts';
+import type { PlatformType, ServerMode, MediaFormat, MediaMetadata, AudioTrack, TeraboxFile, SongInfo } from '../types/index.ts';
 import * as cheerio from 'cheerio';
 import { extractTikTokPreview, resolveTikTokDownload } from './previewEngines/tiktokPreview.ts';
 import { scrapeTikTokServer2, resolveTikTokServer2, extractFirstHttpUrl } from './server2/tiktok-s2.ts';
@@ -7,8 +7,10 @@ import {
   scrapeYouTubeServer2,
   resolveYouTubeServer2,
   scrapeYouTubePost,
-  isYouTubePostUrl
+  isYouTubePostUrl,
+  fetchYouTubePageEnrichment
 } from './server2/youtube-s2.ts';
+import { buildMetadataSongHint } from './songHints.ts';
 import {
   scrapeSpotifyServer2,
   resolveSpotifyFullAudioServer2
@@ -127,9 +129,23 @@ function detectTeraboxFileType(filename: string): 'video' | 'audio' | 'photos' |
   return 'file';
 }
 
-// ----------------- SHORT LINK REDIRECT RESOLVER -----------------
+// ----------------- SHORT LINK REDIRECT RESOLVER (CACHED) -----------------
+const redirectUrlCache = new Map<string, { resolved: string; expiresAt: number }>();
+
 export async function resolveRedirectUrl(url: string): Promise<string> {
   if (/(?:vt\.tiktok\.com|vm\.tiktok\.com|fb\.watch|fb\.com|instagram\.com\/share|youtu\.be|pin\.it|spotify\.link|^https?:\/\/(?:www\.)?t\.co\/)/i.test(url)) {
+    const cached = redirectUrlCache.get(url);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.resolved;
+    }
+    const cacheAndReturn = (resolved: string) => {
+      if (redirectUrlCache.size > 200) {
+        const firstKey = redirectUrlCache.keys().next().value;
+        if (firstKey) redirectUrlCache.delete(firstKey);
+      }
+      redirectUrlCache.set(url, { resolved, expiresAt: Date.now() + 15 * 60 * 1000 });
+      return resolved;
+    };
     try {
       const headRes = await fetch(url, {
         method: 'HEAD',
@@ -137,10 +153,10 @@ export async function resolveRedirectUrl(url: string): Promise<string> {
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
         },
-        signal: AbortSignal.timeout(4000)
+        signal: AbortSignal.timeout(3500)
       });
-      if (headRes.url && headRes.url !== url && headRes.url.startsWith('http')) {
-        return headRes.url;
+      if (headRes.url && headRes.url !== url && headRes.url.startsWith('http') && !headRes.url.includes('/login')) {
+        return cacheAndReturn(headRes.url);
       }
     } catch {
       // Fallback: try GET with small byte range if HEAD is blocked
@@ -152,10 +168,10 @@ export async function resolveRedirectUrl(url: string): Promise<string> {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
             'Range': 'bytes=0-0'
           },
-          signal: AbortSignal.timeout(4000)
+          signal: AbortSignal.timeout(3500)
         });
-        if (getRes.url && getRes.url !== url && getRes.url.startsWith('http')) {
-          return getRes.url;
+        if (getRes.url && getRes.url !== url && getRes.url.startsWith('http') && !getRes.url.includes('/login')) {
+          return cacheAndReturn(getRes.url);
         }
       } catch {}
     }
@@ -357,7 +373,7 @@ async function scrapeFacebook(url: string, apiKey?: string, serverMode: ServerMo
 }
 
 
-// ----------------- YOUTUBE SCRAPER -----------------
+// ----------------- YOUTUBE SCRAPER (PARALLELIZED & ENRICHED) -----------------
 async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMode = 'auto'): Promise<MediaMetadata> {
   const target = await resolveRedirectUrl(url);
 
@@ -380,6 +396,7 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
   let views: number | string | undefined = undefined;
   let likes: number | string | undefined = undefined;
   let comments: number | string | undefined = undefined;
+  let songInfo: SongInfo | undefined = undefined;
 
   // Extract video ID
   const vMatch = target.match(/(?:youtube\.com\/(?:watch\?[^#]*v=|shorts\/|embed\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/i);
@@ -388,21 +405,6 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
 
   if (videoId) {
     thumbnail = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
-  }
-
-  // Step 1: oEmbed metadata
-  try {
-    const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalWatchUrl)}&format=json`;
-    const oeRes = await fetch(oembedUrl, { signal: AbortSignal.timeout(5000) });
-    if (oeRes.ok) {
-      const oe = await oeRes.json();
-      if (oe.title) title = oe.title;
-      if (oe.author_name) author = oe.author_name;
-      if (oe.author_url) authorUrl = oe.author_url;
-      if (oe.thumbnail_url) thumbnail = oe.thumbnail_url;
-    }
-  } catch (e) {
-    console.warn('[YouTube] oembed notice:', e);
   }
 
   const formats: MediaFormat[] = [];
@@ -447,7 +449,7 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
       const endpoint = `${NEOXR_BASE_URL}/youtube?url=${encodeURIComponent(ytUrl)}&type=${type}&quality=${encodeURIComponent(quality)}&apikey=${encodeURIComponent(neoKey)}`;
       const res = await fetch(endpoint, {
         headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-        signal: AbortSignal.timeout(10000)
+        signal: AbortSignal.timeout(6500)
       });
       if (!res.ok) {
         lastNeoxrError = `HTTP ${res.status}`;
@@ -468,38 +470,54 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
     }
   };
 
-  // Step 2: Query Server 1 (Neoxr API) if serverMode is 'server1' or 'auto'
-  // Note: Neoxr /api/youtube supports 720p, 480p, 360p (video) and 128kbps (audio).
-  // Query 720p + 128kbps first to save quota/avoid concurrency limits, then cascade to 480p/360p if needed.
+  // Run PageEnrichment (cached oEmbed + Watch HTML stats + Music attribution) IN PARALLEL with Neoxr Server 1
+  const pageMetaPromise = fetchYouTubePageEnrichment(canonicalWatchUrl, videoId).catch(() => ({} as any));
+
   if (serverMode === 'server1' || serverMode === 'auto') {
-    const queryUrlCandidates = canonicalWatchUrl !== target ? [target, canonicalWatchUrl] : [target];
+    const queryUrlCandidates = canonicalWatchUrl !== target ? [canonicalWatchUrl, target] : [canonicalWatchUrl];
 
-    for (const candidateUrl of queryUrlCandidates) {
-      const [j720, jAudio] = await Promise.all([
-        direct720Url ? Promise.resolve(null) : queryNeoxrYouTube(candidateUrl, 'video', '720p'),
-        directAudioUrl ? Promise.resolve(null) : queryNeoxrYouTube(candidateUrl, 'audio', '128kbps')
-      ]);
+    const runNeoxrBatch = async () => {
+      for (const candidateUrl of queryUrlCandidates) {
+        const [j720, jAudio] = await Promise.all([
+          direct720Url ? Promise.resolve(null) : queryNeoxrYouTube(candidateUrl, 'video', '720p'),
+          directAudioUrl ? Promise.resolve(null) : queryNeoxrYouTube(candidateUrl, 'audio', '128kbps')
+        ]);
 
-      if (j720?.data?.url) direct720Url = j720.data.url;
-      if (jAudio?.data?.url) directAudioUrl = jAudio.data.url;
+        if (j720?.data?.url) direct720Url = j720.data.url;
+        if (jAudio?.data?.url) directAudioUrl = jAudio.data.url;
 
-      const isQuotaOrKeyFailure = /apikey|limit|quota|expired|invalid|unauthorized/i.test(lastNeoxrError);
+        const isQuotaOrKeyFailure = /apikey|limit|quota|expired|invalid|unauthorized/i.test(lastNeoxrError);
 
-      // If 720p was unavailable on this video (and not a quota/key error), cascade to 480p and 360p
-      if (!direct720Url && !isQuotaOrKeyFailure) {
-        const j480 = await queryNeoxrYouTube(candidateUrl, 'video', '480p');
-        if (j480?.data?.url) {
-          direct480Url = j480.data.url;
-        } else if (!/apikey|limit|quota|expired|invalid|unauthorized/i.test(lastNeoxrError)) {
-          const j360 = await queryNeoxrYouTube(candidateUrl, 'video', '360p');
+        // Cascade to 480p and 360p in parallel if 720p was unavailable
+        if (!direct720Url && !isQuotaOrKeyFailure) {
+          const [j480, j360] = await Promise.all([
+            queryNeoxrYouTube(candidateUrl, 'video', '480p'),
+            queryNeoxrYouTube(candidateUrl, 'video', '360p')
+          ]);
+          if (j480?.data?.url) direct480Url = j480.data.url;
           if (j360?.data?.url) direct360Url = j360.data.url;
         }
-      }
 
-      if (direct720Url || direct480Url || direct360Url || directAudioUrl || isQuotaOrKeyFailure) {
-        break;
+        if (direct720Url || direct480Url || direct360Url || directAudioUrl || isQuotaOrKeyFailure) {
+          break;
+        }
       }
+    };
+
+    const [pageMeta] = await Promise.all([pageMetaPromise, runNeoxrBatch()]);
+
+    if (pageMeta.title) title = pageMeta.title;
+    if (pageMeta.author) author = pageMeta.author;
+    if (pageMeta.authorUrl) authorUrl = pageMeta.authorUrl;
+    if (pageMeta.thumbnail && !thumbnail) thumbnail = pageMeta.thumbnail;
+    if (pageMeta.duration && !duration) {
+      duration = pageMeta.duration;
+      durationFormatted = formatDuration(pageMeta.duration);
     }
+    if (pageMeta.views !== undefined && views === undefined) views = pageMeta.views;
+    if (pageMeta.likes !== undefined && likes === undefined) likes = pageMeta.likes;
+    if (pageMeta.comments !== undefined && comments === undefined) comments = pageMeta.comments;
+    if (pageMeta.songInfo) songInfo = pageMeta.songInfo;
 
     if (serverMode === 'server1' && !direct720Url && !direct480Url && !direct360Url && !directAudioUrl) {
       const detail = lastNeoxrError ? ` (${lastNeoxrError})` : '';
@@ -517,59 +535,20 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
         throw new Error(`Gagal mengekstrak video YouTube (${s1Note}; ${s2Note}).`);
       }
     }
-  }
-
-  // Step 3: YouTube watch page HTML extraction for duration, views, likes, comments
-  if (videoId && (!duration || views === undefined || likes === undefined || comments === undefined)) {
-    try {
-      const ytWatchRes = await fetch(`https://www.youtube.com/watch?v=${videoId}`, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
-          'Accept-Language': 'en-US,en;q=0.9'
-        },
-        signal: AbortSignal.timeout(5000)
-      });
-      if (ytWatchRes.ok) {
-        const html = await ytWatchRes.text();
-        if (!duration) {
-          const lenMatch = html.match(/"lengthSeconds":"(\d+)"/) || html.match(/"approxDurationMs":"(\d+)"/);
-          if (lenMatch && lenMatch[1]) {
-            const rawSecs = lenMatch[0].includes('approxDurationMs') ? Math.round(Number(lenMatch[1]) / 1000) : Number(lenMatch[1]);
-            if (rawSecs > 0) {
-              duration = rawSecs;
-              durationFormatted = formatDuration(rawSecs);
-            }
-          }
-        }
-        if (views === undefined) {
-          const vMatchCount =
-            html.match(/"viewCount":"(\d+)"/) ||
-            html.match(/"viewCount":\{"simpleText":"([\d,.\sKMB]+)/i);
-          if (vMatchCount?.[1]) {
-            views = vMatchCount[1].trim();
-          }
-        }
-        if (likes === undefined) {
-          const lMatch =
-            html.match(/"accessibilityText":"like this video along with ([\d,\.]+) other people"/i) ||
-            html.match(/"factoidRenderer":\{"value":\{"simpleText":"([^"]+)"\},"label":\{"simpleText":"Likes"\}/i) ||
-            html.match(/"likeCount":(\d+)/);
-          if (lMatch?.[1]) {
-            likes = lMatch[1].trim();
-          }
-        }
-        if (comments === undefined) {
-          const cMatch =
-            html.match(/"commentCount":\{"simpleText":"([^"]+)"\}/) ||
-            html.match(/"commentsEntryPointHeaderRenderer":\{.*?"commentCount":\{"simpleText":"([^"]+)"\}/);
-          if (cMatch?.[1]) {
-            comments = cMatch[1].trim();
-          }
-        }
-      }
-    } catch (ytErr) {
-      console.warn('[YouTube] HTML metadata extraction notice:', ytErr);
+  } else {
+    const pageMeta = await pageMetaPromise;
+    if (pageMeta.title) title = pageMeta.title;
+    if (pageMeta.author) author = pageMeta.author;
+    if (pageMeta.authorUrl) authorUrl = pageMeta.authorUrl;
+    if (pageMeta.thumbnail) thumbnail = pageMeta.thumbnail;
+    if (pageMeta.duration) {
+      duration = pageMeta.duration;
+      durationFormatted = formatDuration(pageMeta.duration);
     }
+    views = pageMeta.views;
+    likes = pageMeta.likes;
+    comments = pageMeta.comments;
+    songInfo = pageMeta.songInfo;
   }
 
   if (!durationFormatted) {
@@ -583,9 +562,6 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
   const bestVideoUrl = direct720Url || direct480Url || direct360Url || '';
   const bestAudioUrl = directAudioUrl || bestVideoUrl;
 
-  // Register multi-resolution video options
-  // In server2/auto mode, 4K/2K/1080p mark needsResolution so /api/start-job can attempt high-res Server 2 first and safely fall back to Server 1.
-  // For 480p/360p, if exact stream wasn't pre-fetched, mark needsResolution so /api/start-job fetches the exact resolution on demand.
   const videoResolutions = [
     {
       label: '4K (2160p Ultra HD)',
@@ -660,7 +636,7 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
     { kbps: 64, label: '64 kbps (Voice / Low Data)', note: 'Hemat penyimpanan dan kuota' }
   ];
 
-  audioQualities.forEach((aq, idx) => {
+  audioQualities.forEach((aq) => {
     formats.push({
       id: `yt-audio-${aq.kbps}`,
       quality: aq.label,
@@ -688,6 +664,7 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
     views,
     likes,
     comments,
+    ...(songInfo ? { songInfo } : {}),
     formats,
     source: bestVideoUrl || directAudioUrl ? 'Server 1 YouTube Engine' : 'DownloaderZero Cloud Stream Engine',
     createdAt: new Date().toISOString()
@@ -1439,6 +1416,10 @@ async function scrapeNeoxr(targetUrl: string, platform: PlatformType, apiKey?: s
   let author = 'Creator';
   let thumbnail = '';
   let duration = 0;
+  let views: number | string | undefined = undefined;
+  let likes: number | string | undefined = undefined;
+  let comments: number | string | undefined = undefined;
+  let songInfo: SongInfo | undefined = undefined;
   let images: string[] = [];
   let isPhotoSlide = false;
   let tracks: AudioTrack[] = [];
@@ -1574,6 +1555,15 @@ async function scrapeNeoxr(targetUrl: string, platform: PlatformType, apiKey?: s
     author = d.author?.nickname || d.author?.unique_id || d.author || 'TikTok Creator';
     thumbnail = d.thumbnail || d.cover || d.origin_cover || '';
     duration = Number(d.duration) || 0;
+    views = d.play_count ?? d.views ?? d.stats?.playCount ?? json.views;
+    likes = d.digg_count ?? d.likes ?? d.stats?.diggCount ?? json.likes;
+    comments = d.comment_count ?? d.comments ?? d.stats?.commentCount ?? json.comments;
+    songInfo = buildMetadataSongHint({
+      rawTitle: d.music_info?.title || d.music_title,
+      rawArtist: d.music_info?.author || d.music_author,
+      rawCover: d.music_info?.cover,
+      creatorHint: author
+    });
 
     const rawImgs = d.photo || d.images || d.photos || d.slides;
     if (Array.isArray(rawImgs)) {
@@ -1928,6 +1918,10 @@ async function scrapeNeoxr(targetUrl: string, platform: PlatformType, apiKey?: s
     thumbnail: thumbnail || (images[0] || ''),
     duration,
     durationFormatted: formatDuration(duration),
+    ...(views !== undefined ? { views } : {}),
+    ...(likes !== undefined ? { likes } : {}),
+    ...(comments !== undefined ? { comments } : {}),
+    ...(songInfo ? { songInfo } : {}),
     formats,
     images: images.length > 0 ? images : undefined,
     isPhotoSlide,

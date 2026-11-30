@@ -4,6 +4,9 @@
  */
 
 import type { MediaMetadata, MediaFormat } from '../../types/index.ts';
+import { buildMetadataSongHint } from '../songHints.ts';
+
+const tiktokShortUrlCache = new Map<string, { resolved: string; expiresAt: number }>();
 
 // Helper formatting utilities
 function formatBytes(bytes?: number): string {
@@ -50,27 +53,59 @@ export function extractTikTokAwemeId(url: string): string {
 }
 
 /**
- * Resolves shortlinks (vt.tiktok.com, vm.tiktok.com, /t/) to full canonical URLs.
+ * Resolves shortlinks (vt.tiktok.com, vm.tiktok.com, /t/) to full canonical URLs with in-memory caching.
  */
 export async function resolveTikTokShortUrl(rawUrl: string): Promise<string> {
   const extracted = extractFirstHttpUrl(rawUrl);
   if (!/(?:vt\.tiktok\.com|vm\.tiktok\.com|tiktok\.com\/t\/)/i.test(extracted)) {
     return extracted;
   }
+
+  const cached = tiktokShortUrlCache.get(extracted);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.resolved;
+  }
+
+  const storeShort = (resolved: string) => {
+    if (tiktokShortUrlCache.size > 200) {
+      const firstKey = tiktokShortUrlCache.keys().next().value;
+      if (firstKey) tiktokShortUrlCache.delete(firstKey);
+    }
+    tiktokShortUrlCache.set(extracted, { resolved, expiresAt: Date.now() + 15 * 60 * 1000 });
+    return resolved;
+  };
+
+  const mobileHeaders = {
+    'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+  };
+
+  try {
+    const headRes = await fetch(extracted, {
+      method: 'HEAD',
+      redirect: 'follow',
+      headers: mobileHeaders,
+      signal: AbortSignal.timeout(3500)
+    });
+    if (headRes.url && headRes.url.startsWith('http') && !headRes.url.includes('/login')) {
+      const cleaned = cleanTikTokUrl(headRes.url);
+      if (cleaned.includes('tiktok.com') && !/(?:vt|vm)\.tiktok\.com/i.test(cleaned)) {
+        return storeShort(cleaned);
+      }
+    }
+  } catch {}
+
   try {
     const res = await fetch(extracted, {
       method: 'GET',
       redirect: 'follow',
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-      },
-      signal: AbortSignal.timeout(7000)
+      headers: { ...mobileHeaders, 'Range': 'bytes=0-0' },
+      signal: AbortSignal.timeout(4500)
     });
     if (res.url && res.url.startsWith('http') && !res.url.includes('/login')) {
       const cleaned = cleanTikTokUrl(res.url);
       if (cleaned.includes('tiktok.com')) {
-        return cleaned;
+        return storeShort(cleaned);
       }
     }
     return extracted;
@@ -243,12 +278,64 @@ async function queryTikWMPaced(urlItem: string, host = 'https://www.tikwm.com'):
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
       'Accept': 'application/json, text/plain, */*'
     },
-    signal: AbortSignal.timeout(9000)
+    signal: AbortSignal.timeout(4000)
   });
   if (!res.ok) {
     return { code: -res.status, msg: `TikWM HTTP ${res.status}` };
   }
   return (await res.json()) as TikWMResponse;
+}
+
+interface TikTokOEmbedMeta {
+  title?: string;
+  author_name?: string;
+  author_url?: string;
+  thumbnail_url?: string;
+}
+
+async function fetchTikTokOEmbedMeta(targetUrl: string): Promise<TikTokOEmbedMeta | null> {
+  try {
+    const res = await fetch(`https://www.tiktok.com/oembed?url=${encodeURIComponent(targetUrl)}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+        'Accept': 'application/json'
+      },
+      signal: AbortSignal.timeout(2500)
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (json && (json.title || json.author_name || json.thumbnail_url)) {
+      return json as TikTokOEmbedMeta;
+    }
+  } catch {}
+  return null;
+}
+
+function decodeBase64Safe(b64: string): string {
+  try {
+    const normalized = b64.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = normalized.length % 4;
+    const padded = pad ? normalized + '='.repeat(4 - pad) : normalized;
+    if (typeof atob === 'function') {
+      return atob(padded);
+    }
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(padded, 'base64').toString('utf8');
+    }
+  } catch {}
+  return '';
+}
+
+function extractDirectPlayUrlFromSSSTikLink(linkUrl: string): string {
+  if (!linkUrl) return '';
+  const m = linkUrl.match(/tikcdn\.io\/ssstik\/[^/]+\/([A-Za-z0-9+/_-]+=*)/i);
+  if (m?.[1]) {
+    const decoded = decodeBase64Safe(m[1]).trim();
+    if (/^https?:\/\/[^/]*tiktok/i.test(decoded) && !decoded.includes('tikcdn.io')) {
+      return decoded;
+    }
+  }
+  return '';
 }
 
 /**
@@ -257,26 +344,32 @@ async function queryTikWMPaced(urlItem: string, host = 'https://www.tikwm.com'):
  */
 async function fetchTikTokWebHtmlData(targetUrl: string, awemeId: string): Promise<TikWMData | null> {
   const candidateUrls = [targetUrl];
-  if (awemeId && !targetUrl.includes(`/video/${awemeId}`)) {
+  if (awemeId && !targetUrl.includes(`/video/${awemeId}`) && !targetUrl.includes(`/photo/${awemeId}`)) {
     candidateUrls.push(`https://www.tiktok.com/@tiktok/video/${awemeId}`);
   }
 
-  for (const pageUrl of candidateUrls) {
-    try {
-      const res = await fetch(pageUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9'
-        },
-        signal: AbortSignal.timeout(8000)
-      });
-      if (!res.ok) continue;
+  const uaProfiles = [
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1'
+  ];
 
-      const pageCookies = extractCookieHeaderFromResponse(res);
-      const html = await res.text();
-      const match = html.match(/<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/);
-      if (!match?.[1]) continue;
+  for (const pageUrl of candidateUrls) {
+    for (const ua of uaProfiles) {
+      try {
+        const res = await fetch(pageUrl, {
+          headers: {
+            'User-Agent': ua,
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9'
+          },
+          signal: AbortSignal.timeout(5000)
+        });
+        if (!res.ok) continue;
+
+        const pageCookies = extractCookieHeaderFromResponse(res);
+        const html = await res.text();
+        const match = html.match(/<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/);
+        if (!match?.[1]) continue;
 
       const parsed = JSON.parse(match[1]);
       const item = parsed?.__DEFAULT_SCOPE__?.['webapp.video-detail']?.itemInfo?.itemStruct;
@@ -351,112 +444,167 @@ async function fetchTikTokWebHtmlData(targetUrl: string, awemeId: string): Promi
 
       if (!hdUrl && !sdUrl && imgs.length === 0 && !musicUrl) continue;
 
-      return {
-        id: String(item.id || awemeId || `tt-${Date.now()}`),
-        title: item.desc || (imgs.length > 0 ? 'TikTok Photo Slideshow' : 'Video TikTok'),
-        cover: item.video?.cover || imgs[0] || '',
-        origin_cover: item.video?.originCover || item.video?.dynamicCover || imgs[0] || '',
-        ai_dynamic_cover: item.video?.dynamicCover || '',
-        duration: Number(item.video?.duration || 0),
-        play: sdUrl,
-        hdplay: hdUrl,
-        size: sdGear?.size,
-        hd_size: hdGear?.size,
-        music: musicUrl,
-        music_info: item.music
-          ? {
-              id: String(item.music.id || ''),
-              title: item.music.title || 'Original Sound',
-              author: item.music.authorName || '',
-              play: musicUrl,
-              cover: item.music.coverLarge || item.music.coverMedium || ''
-            }
-          : undefined,
-        images: imgs.length > 0 ? imgs : undefined,
-        play_count: item.stats?.playCount ? Number(item.stats.playCount) : undefined,
-        digg_count: item.stats?.diggCount ? Number(item.stats.diggCount) : undefined,
-        comment_count: item.stats?.commentCount ? Number(item.stats.commentCount) : undefined,
-        share_count: item.stats?.shareCount ? Number(item.stats.shareCount) : undefined,
-        author: item.author
-          ? {
-              id: String(item.author.id || ''),
-              unique_id: item.author.uniqueId || '',
-              nickname: item.author.nickname || item.author.uniqueId || 'Kreator TikTok',
-              avatar: item.author.avatarThumb || ''
-            }
-          : undefined,
-        _sourceEngine: 'TikTok Web HTML'
-      };
-    } catch {}
+        return {
+          id: String(item.id || awemeId || `tt-${Date.now()}`),
+          title: item.desc || (imgs.length > 0 ? 'TikTok Photo Slideshow' : 'Video TikTok'),
+          cover: item.video?.cover || imgs[0] || '',
+          origin_cover: item.video?.originCover || item.video?.dynamicCover || imgs[0] || '',
+          ai_dynamic_cover: item.video?.dynamicCover || '',
+          duration: Number(item.video?.duration || 0),
+          play: sdUrl,
+          hdplay: hdUrl,
+          size: sdGear?.size,
+          hd_size: hdGear?.size,
+          music: musicUrl,
+          music_info: item.music
+            ? {
+                id: String(item.music.id || ''),
+                title: item.music.title || 'Original Sound',
+                author: item.music.authorName || '',
+                play: musicUrl,
+                cover: item.music.coverLarge || item.music.coverMedium || ''
+              }
+            : undefined,
+          images: imgs.length > 0 ? imgs : undefined,
+          play_count: item.stats?.playCount ? Number(item.stats.playCount) : undefined,
+          digg_count: item.stats?.diggCount ? Number(item.stats.diggCount) : undefined,
+          comment_count: item.stats?.commentCount ? Number(item.stats.commentCount) : undefined,
+          share_count: item.stats?.shareCount ? Number(item.stats.shareCount) : undefined,
+          author: item.author
+            ? {
+                id: String(item.author.id || ''),
+                unique_id: item.author.uniqueId || '',
+                nickname: item.author.nickname || item.author.uniqueId || 'Kreator TikTok',
+                avatar: item.author.avatarThumb || ''
+              }
+            : undefined,
+          _sourceEngine: 'TikTok Web HTML'
+        };
+      } catch {}
+    }
   }
   return null;
 }
 
+let ssstikTtCache: { token: string; expiresAt: number } | null = null;
+
+async function getSsstikToken(forceRefresh = false): Promise<string | null> {
+  if (!forceRefresh && ssstikTtCache && Date.now() < ssstikTtCache.expiresAt) {
+    return ssstikTtCache.token;
+  }
+  const homeRes = await fetch('https://ssstik.io/en-1', {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
+    },
+    signal: AbortSignal.timeout(4500)
+  });
+  if (!homeRes.ok) return null;
+  const homeHtml = await homeRes.text();
+  const ttMatch =
+    homeHtml.match(/name="tt"\s+value="([^"]+)"/i) ||
+    homeHtml.match(/s_tt\s*=\s*['"]([^'"]+)['"]/i);
+  const ttToken = ttMatch?.[1];
+  if (!ttToken) return null;
+  ssstikTtCache = { token: ttToken, expiresAt: Date.now() + 10 * 60 * 1000 };
+  return ttToken;
+}
+
 /**
- * Tier 1c: SSSTik scraper with fresh `tt` token extraction
+ * Tier 1c: SSSTik scraper with cached `tt` token + base64 direct-stream decoding + oEmbed enrichment
  */
 async function fetchSSSTikData(targetUrl: string): Promise<TikWMData | null> {
   try {
-    const homeRes = await fetch('https://ssstik.io/en-1', {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
-      },
-      signal: AbortSignal.timeout(6000)
-    });
-    if (!homeRes.ok) return null;
-    const homeHtml = await homeRes.text();
-    const ttMatch =
-      homeHtml.match(/name="tt"\s+value="([^"]+)"/i) ||
-      homeHtml.match(/s_tt\s*=\s*['"]([^'"]+)['"]/i);
-    const ttToken = ttMatch?.[1];
-    if (!ttToken) return null;
+    const oembedPromise = fetchTikTokOEmbedMeta(targetUrl);
 
-    const sssRes = await fetch('https://ssstik.io/abc?url=dl', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
-        'HX-Request': 'true',
-        'HX-Trigger': '_gcaptcha_pt',
-        'HX-Target': 'target',
-        'HX-Current-URL': 'https://ssstik.io/en-1',
-        'Origin': 'https://ssstik.io',
-        'Referer': 'https://ssstik.io/en-1'
-      },
-      body: `id=${encodeURIComponent(targetUrl)}&locale=en&tt=${encodeURIComponent(ttToken)}`,
-      signal: AbortSignal.timeout(8000)
-    });
+    const postSSSTik = async (ttToken: string) => {
+      return await fetch('https://ssstik.io/abc?url=dl', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+          'HX-Request': 'true',
+          'HX-Trigger': '_gcaptcha_pt',
+          'HX-Target': 'target',
+          'HX-Current-URL': 'https://ssstik.io/en-1',
+          'Origin': 'https://ssstik.io',
+          'Referer': 'https://ssstik.io/en-1'
+        },
+        body: `id=${encodeURIComponent(targetUrl)}&locale=en&tt=${encodeURIComponent(ttToken)}`,
+        signal: AbortSignal.timeout(5500)
+      });
+    };
+
+    let ttToken = await getSsstikToken(false);
+    if (!ttToken) return null;
+    let sssRes = await postSSSTik(ttToken);
+    if (!sssRes.ok) {
+      ttToken = await getSsstikToken(true);
+      if (!ttToken) return null;
+      sssRes = await postSSSTik(ttToken);
+    }
 
     if (!sssRes.ok) return null;
-    const html = await sssRes.text();
+    let html = await sssRes.text();
 
-    const mHd =
-      html.match(/href="(https?:\/\/[^"]+)"[^>]*class="[^"]*without_watermark_hd[^"]*"/i) ||
-      html.match(/href="(https?:\/\/[^"]+)"[^>]*class="[^"]*download_link[^"]*"/i) ||
-      html.match(/href="(https?:\/\/[^"]+)"[^>]*>Download without watermark/i);
-    const mSd = html.match(/href="(https?:\/\/[^"]+)"[^>]*>Without watermark/i);
-    const mAudio = html.match(/href="(https?:\/\/[^"]+)"[^>]*>(?:Download )?MP3/i);
-    const mTitle = html.match(/<p class="maintext">([\s\S]*?)<\/p>/i);
-    const mThumb = html.match(/<img[^>]*class="[^"]*result_author[^"]*"[^>]*src="([^"]+)"/i);
+    const extractFromSssHtml = (rawHtml: string) => {
+      const mHd =
+        rawHtml.match(/href="(https?:\/\/[^"]+)"[^>]*class="[^"]*without_watermark_hd[^"]*"/i) ||
+        rawHtml.match(/href="(https?:\/\/[^"]+)"[^>]*class="[^"]*download_link[^"]*"/i) ||
+        rawHtml.match(/href="(https?:\/\/[^"]+)"[^>]*>Download without watermark/i);
+      const mSd = rawHtml.match(/href="(https?:\/\/[^"]+)"[^>]*>Without watermark/i);
+      const mAudio = rawHtml.match(/href="(https?:\/\/[^"]+)"[^>]*>(?:Download )?MP3/i);
+      const mTitle = rawHtml.match(/<p class="maintext">([\s\S]*?)<\/p>/i);
+      const mAuthor = rawHtml.match(/<h2>([\s\S]*?)<\/h2>/i);
+      const mThumb = rawHtml.match(/<img[^>]*class="[^"]*result_author[^"]*"[^>]*src="([^"]+)"/i);
+      const slideImgs = [...rawHtml.matchAll(/<a[^>]+href="(https?:\/\/[^"]+)"[^>]*class="[^"]*download_link[^"]*slide[^"]*"/gi)]
+        .map((m) => m[1].replace(/&amp;/g, '&'))
+        .filter((u) => u.startsWith('http'));
+      return { mHd, mSd, mAudio, mTitle, mAuthor, mThumb, slideImgs };
+    };
 
-    const slideImgs = [...html.matchAll(/<a[^>]+href="(https?:\/\/[^"]+)"[^>]*class="[^"]*download_link[^"]*slide[^"]*"/gi)]
-      .map((m) => m[1])
-      .filter((u) => u.startsWith('http'));
+    let parsed = extractFromSssHtml(html);
+    if (!parsed.mHd && !parsed.mSd && !parsed.mAudio && parsed.slideImgs.length === 0) {
+      const refreshedToken = await getSsstikToken(true);
+      if (refreshedToken && refreshedToken !== ttToken) {
+        const retryRes = await postSSSTik(refreshedToken);
+        if (retryRes.ok) {
+          html = await retryRes.text();
+          parsed = extractFromSssHtml(html);
+        }
+      }
+    }
 
-    const playUrl = (mSd?.[1] || mHd?.[1] || '').replace(/&amp;/g, '&');
-    const hdUrl = (mHd?.[1] || mSd?.[1] || '').replace(/&amp;/g, '&');
-    const audioUrl = (mAudio?.[1] || '').replace(/&amp;/g, '&');
+    const rawPlay = (parsed.mSd?.[1] || parsed.mHd?.[1] || '').replace(/&amp;/g, '&');
+    const rawHd = (parsed.mHd?.[1] || parsed.mSd?.[1] || '').replace(/&amp;/g, '&');
+    const rawAudio = (parsed.mAudio?.[1] || '').replace(/&amp;/g, '&');
+    const decodedDirectStream = extractDirectPlayUrlFromSSSTikLink(rawAudio) || extractDirectPlayUrlFromSSSTikLink(rawHd) || extractDirectPlayUrlFromSSSTikLink(rawPlay);
 
-    if (hdUrl || playUrl || slideImgs.length > 0 || audioUrl) {
+    const playUrl = rawPlay || decodedDirectStream;
+    const hdUrl = rawHd || decodedDirectStream;
+    const audioUrl = decodedDirectStream || rawAudio;
+
+    if (hdUrl || playUrl || parsed.slideImgs.length > 0 || audioUrl) {
+      const oembed = await oembedPromise;
+      const authorHandleMatch = oembed?.author_url?.match(/@([A-Za-z0-9._-]+)/);
+      const parsedAuthorText = parsed.mAuthor ? parsed.mAuthor[1].replace(/<[^>]+>/g, '').trim() : '';
+      const authorNickname = oembed?.author_name || parsedAuthorText || 'Kreator TikTok';
+      const parsedTitleText = parsed.mTitle ? parsed.mTitle[1].replace(/<[^>]+>/g, '').trim() : '';
+
       return {
         id: extractTikTokAwemeId(targetUrl) || `tt-${Date.now()}`,
-        title: mTitle ? mTitle[1].replace(/<[^>]+>/g, '').trim() : 'Video TikTok',
+        title: parsedTitleText || oembed?.title || (parsed.slideImgs.length > 0 ? 'TikTok Photo Slideshow' : 'Video TikTok'),
         duration: 0,
         play: playUrl || hdUrl,
         hdplay: hdUrl || playUrl,
         music: audioUrl || undefined,
-        cover: mThumb ? mThumb[1] : (slideImgs[0] || undefined),
-        images: slideImgs.length > 0 ? slideImgs : undefined,
+        cover: oembed?.thumbnail_url || (parsed.mThumb ? parsed.mThumb[1] : undefined) || parsed.slideImgs[0] || undefined,
+        images: parsed.slideImgs.length > 0 ? parsed.slideImgs : undefined,
+        author: {
+          id: '',
+          unique_id: authorHandleMatch?.[1] || '',
+          nickname: authorNickname,
+          avatar: parsed.mThumb ? parsed.mThumb[1] : ''
+        },
         _sourceEngine: 'SSSTik'
       };
     }
@@ -467,7 +615,7 @@ async function fetchSSSTikData(targetUrl: string): Promise<TikWMData | null> {
 }
 
 /**
- * Tier 2: Query official TikTok mobile app gateway (supports gunzip decompression and photo carousels).
+ * Tier 2: Query official TikTok mobile app gateway in parallel (fastest cookie-free path).
  */
 async function fetchOfficialTikTokFeed(awemeId: string): Promise<any | null> {
   if (!awemeId || !/^\d+$/.test(awemeId)) return null;
@@ -475,39 +623,42 @@ async function fetchOfficialTikTokFeed(awemeId: string): Promise<any | null> {
     `https://api16-normal-useast5.tiktokv.us/aweme/v1/feed/?aweme_id=${encodeURIComponent(awemeId)}`,
     `https://api22-normal-c-useast1a.tiktokv.com/aweme/v1/feed/?aweme_id=${encodeURIComponent(awemeId)}`
   ];
-  for (const feedUrl of feedHosts) {
-    try {
-      const res = await fetch(feedUrl, {
-        method: 'GET',
-        headers: {
-          'User-Agent': 'com.zhiliaoapp.musically/300904 (2018111632; U; Android 10; en_US; Pixel 4; Build/QQ3A.200805.001; Cronet/58.0.2991.0)',
-          'Accept-Encoding': 'identity'
-        },
-        signal: AbortSignal.timeout(6500)
-      });
-      if (!res.ok) continue;
-      const rawBuf = new Uint8Array(await res.arrayBuffer());
-      if (rawBuf.length < 10) continue;
 
-      let jsonStr = '';
-      if (rawBuf[0] === 0x1f && rawBuf[1] === 0x8b && typeof DecompressionStream !== 'undefined') {
-        const ds = new DecompressionStream('gzip');
-        jsonStr = await new Response(new Blob([rawBuf]).stream().pipeThrough(ds)).text();
-      } else {
-        jsonStr = new TextDecoder().decode(rawBuf);
-      }
-      const json = JSON.parse(jsonStr);
-      if (json && json.status_code === 0 && Array.isArray(json.aweme_list) && json.aweme_list[0]) {
-        const item = json.aweme_list[0];
-        if (!item.aweme_id || String(item.aweme_id) === awemeId) {
-          return item;
-        }
-      }
-    } catch (e) {
-      console.warn('[Server 2 TikTok] Official gateway notice:', e);
+  const queryOne = async (feedUrl: string): Promise<any> => {
+    const res = await fetch(feedUrl, {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'com.zhiliaoapp.musically/300904 (2018111632; U; Android 10; en_US; Pixel 4; Build/QQ3A.200805.001; Cronet/58.0.2991.0)',
+        'Accept-Encoding': 'identity'
+      },
+      signal: AbortSignal.timeout(4500)
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const rawBuf = new Uint8Array(await res.arrayBuffer());
+    if (rawBuf.length < 10) throw new Error('Empty feed payload');
+
+    let jsonStr = '';
+    if (rawBuf[0] === 0x1f && rawBuf[1] === 0x8b && typeof DecompressionStream !== 'undefined') {
+      const ds = new DecompressionStream('gzip');
+      jsonStr = await new Response(new Blob([rawBuf]).stream().pipeThrough(ds)).text();
+    } else {
+      jsonStr = new TextDecoder().decode(rawBuf);
     }
+    const json = JSON.parse(jsonStr);
+    if (json && json.status_code === 0 && Array.isArray(json.aweme_list) && json.aweme_list[0]) {
+      const item = json.aweme_list[0];
+      if (!item.aweme_id || String(item.aweme_id) === awemeId) {
+        return item;
+      }
+    }
+    throw new Error('Item absent');
+  };
+
+  try {
+    return await Promise.any(feedHosts.map((u) => queryOne(u)));
+  } catch {
+    return null;
   }
-  return null;
 }
 
 function convertOfficialFeedToTikWMData(item: any, awemeId: string): TikWMData | null {
@@ -612,6 +763,7 @@ export async function getCachedOrFetchTikTokData(
 
   const lookupPromise = (async (): Promise<TikWMData> => {
     let lastError = '';
+    let hadTimeout = false;
     const skipSsstik = failedUrl.includes('tikcdn.io') || failedUrl.includes('ssstik');
     const skipTikwmInitially = failedUrl.includes('tikwm.com');
 
@@ -637,7 +789,12 @@ export async function getCachedOrFetchTikTokData(
         }
         if (json.msg) lastError = json.msg;
       } catch (e: any) {
-        lastError = e?.message || 'Koneksi ke endpoint TikWM gagal';
+        const msg = String(e?.message || '');
+        if (/timeout|aborted|abort/i.test(msg)) {
+          hadTimeout = true;
+        } else if (msg) {
+          lastError = msg;
+        }
       }
       return null;
     };
@@ -661,77 +818,41 @@ export async function getCachedOrFetchTikTokData(
       return null;
     };
 
-    // 1. Paced TikWM request (unless we are specifically recovering from a tikwm.com CDN failure)
-    if (!skipTikwmInitially) {
-      const tikwmRes = await tryTikWM();
-      if (tikwmRes && (!failedUrl || (tikwmRes.hdplay !== failedUrl && tikwmRes.play !== failedUrl))) {
-        const hasDistinctHd =
-          Boolean(tikwmRes.hdplay) &&
-          tikwmRes.hdplay !== tikwmRes.play &&
-          (!failedUrl || tikwmRes.hdplay !== failedUrl);
-        if (hasDistinctHd || (Array.isArray(tikwmRes.images) && tikwmRes.images.length > 0)) {
-          return tikwmRes;
-        }
-        // TikWM lacks a distinct HD stream; probe Official Feed or Web HTML to upgrade hdplay if available
-        const upgradedOfficial = await tryOfficialFeed().catch(() => null);
-        if (upgradedOfficial?.hdplay && upgradedOfficial.hdplay !== upgradedOfficial.play) {
-          return upgradedOfficial;
-        }
-        const upgradedWeb = await fetchTikTokWebHtmlData(cleanedUrl, awemeId).catch(() => null);
-        if (upgradedWeb?.hdplay && upgradedWeb.hdplay !== upgradedWeb.play) {
+    const isUsableResult = (res: TikWMData | null): res is TikWMData => {
+      if (!res) return false;
+      if (failedUrl && res.hdplay === failedUrl && res.play === failedUrl) {
+        if (!getTikTokCdnCookieForUrl(res.hdplay || res.play)) return false;
+      }
+      return Boolean(res.hdplay || res.play || res.music || (Array.isArray(res.images) && res.images.length > 0));
+    };
+
+    const tryWebHtml = async (): Promise<TikWMData | null> => {
+      const webData = await fetchTikTokWebHtmlData(cleanedUrl, awemeId).catch(() => null);
+      if (webData) {
+        const onlyReturnedFailedUnCookied =
+          Boolean(failedUrl) &&
+          webData.hdplay === failedUrl &&
+          webData.play === failedUrl &&
+          !getTikTokCdnCookieForUrl(webData.hdplay || webData.play);
+        if (!onlyReturnedFailedUnCookied) {
           storeCachedTikTokEntry(
             [
-              upgradedWeb.id ? `id:${upgradedWeb.id}` : '',
+              webData.id ? `id:${webData.id}` : '',
               awemeId ? `id:${awemeId}` : '',
               `url:${cleanedUrl}`,
               `url:${target}`
             ],
-            upgradedWeb
+            webData
           );
-          return upgradedWeb;
+          return webData;
         }
-        return tikwmRes;
       }
-    }
+      return null;
+    };
 
-    // 2. Official TikTok mobile feed gateway (cookie-free CDN URLs, handles gzip & photo carousels)
-    const officialRes = await tryOfficialFeed();
-    if (officialRes && (!failedUrl || (officialRes.hdplay !== failedUrl && officialRes.play !== failedUrl))) {
-      return officialRes;
-    }
-
-    // 3. Web HTML __UNIVERSAL_DATA_FOR_REHYDRATION__ (captures cookies if webapp-prime is needed)
-    const webData = await fetchTikTokWebHtmlData(cleanedUrl, awemeId);
-    if (webData) {
-      const onlyReturnedFailedUnCookied =
-        Boolean(failedUrl) &&
-        webData.hdplay === failedUrl &&
-        webData.play === failedUrl &&
-        !getTikTokCdnCookieForUrl(webData.hdplay || webData.play);
-      if (!onlyReturnedFailedUnCookied) {
-        storeCachedTikTokEntry(
-          [
-            webData.id ? `id:${webData.id}` : '',
-            awemeId ? `id:${awemeId}` : '',
-            `url:${cleanedUrl}`,
-            `url:${target}`
-          ],
-          webData
-        );
-        return webData;
-      }
-    }
-
-    // 4. Retry TikWM if skipped earlier
-    if (skipTikwmInitially) {
-      const tikwmRes = await tryTikWM();
-      if (tikwmRes) return tikwmRes;
-    }
-
-    // 5. SSSTik fallback with live token extraction (skipped if tikcdn.io already failed)
-    if (!skipSsstik) {
+    const trySSSTik = async (): Promise<TikWMData | null> => {
       const sssData = await fetchSSSTikData(cleanedUrl);
-      if (sssData && !sssData.hdplay?.includes('tikcdn.io')) {
+      if (isUsableResult(sssData)) {
         storeCachedTikTokEntry(
           [
             sssData.id ? `id:${sssData.id}` : '',
@@ -743,13 +864,81 @@ export async function getCachedOrFetchTikTokData(
         );
         return sssData;
       }
+      return null;
+    };
+
+    // 1. Race all rich primary sources concurrently (Web HTML + Official Feed + TikWM),
+    //    and auto-trigger SSSTik after 650ms (or sooner if Web HTML & Official Feed both miss)
+    //    so hanging TikWM never stalls extraction beyond ~1.2s.
+    const fastRacers: Array<Promise<TikWMData>> = [];
+    let notifyPrimaryMissed: (() => void) | null = null;
+    const primaryMissedPromise = new Promise<void>((resolve) => {
+      notifyPrimaryMissed = resolve;
+    });
+
+    const webHtmlPromise = tryWebHtml().then((r) => {
+      if (isUsableResult(r)) return r;
+      throw new Error('Web HTML unavailable');
+    });
+    fastRacers.push(webHtmlPromise);
+
+    const officialPromise = awemeId
+      ? tryOfficialFeed().then((r) => {
+          if (isUsableResult(r)) return r;
+          throw new Error('Official feed unavailable');
+        })
+      : Promise.reject(new Error('No awemeId'));
+
+    if (awemeId) {
+      fastRacers.push(officialPromise);
     }
 
-    throw new Error(
-      lastError && !/Url parsing is failed/i.test(lastError)
-        ? `Server 2 TikTok: ${lastError}`
-        : 'Konten TikTok tidak ditemukan, sudah dihapus, atau bersifat privat.'
-    );
+    // Trigger immediate early wake-up for SSSTik once both Web HTML & Official Feed fail
+    void Promise.allSettled([webHtmlPromise, officialPromise]).then(() => {
+      notifyPrimaryMissed?.();
+    });
+
+    if (!skipTikwmInitially) {
+      fastRacers.push(
+        tryTikWM().then((r) => {
+          if (isUsableResult(r)) return r;
+          throw new Error('TikWM unavailable');
+        })
+      );
+    }
+
+    if (!skipSsstik) {
+      fastRacers.push(
+        Promise.race([
+          primaryMissedPromise,
+          new Promise<void>((r) => setTimeout(r, 650))
+        ]).then(async () => {
+          const sss = await trySSSTik();
+          if (sss) return sss;
+          throw new Error('SSSTik unavailable');
+        })
+      );
+    }
+
+    if (fastRacers.length > 0) {
+      try {
+        return await Promise.any(fastRacers);
+      } catch {}
+    }
+
+    // 2. Retry TikWM if skipped initially due to failedUrl match
+    if (skipTikwmInitially) {
+      const tikwmRes = await tryTikWM();
+      if (isUsableResult(tikwmRes)) return tikwmRes;
+    }
+
+    if (lastError && !/Url parsing is failed|timeout|aborted/i.test(lastError)) {
+      throw new Error(`Server 2 TikTok: ${lastError}`);
+    }
+    if (hadTimeout && !lastError) {
+      throw new Error('Server 2 TikTok: Koneksi ke sumber TikTok timeout. Coba lagi atau gunakan mode Auto / Server 1.');
+    }
+    throw new Error('Konten TikTok tidak ditemukan, sudah dihapus, atau bersifat privat.');
   })();
 
   inflightTikTokLookups.set(inflightKey, lookupPromise);
@@ -1215,6 +1404,13 @@ export async function scrapeTikTokServer2(rawUrl: string): Promise<MediaMetadata
     });
   });
 
+  const songInfo = buildMetadataSongHint({
+    rawTitle: data.music_info?.title,
+    rawArtist: data.music_info?.author,
+    rawCover: data.music_info?.cover,
+    creatorHint: author
+  });
+
   return {
     id: data.id ? String(data.id) : `tt-${Date.now()}`,
     url: target,
@@ -1228,6 +1424,7 @@ export async function scrapeTikTokServer2(rawUrl: string): Promise<MediaMetadata
     views: data.play_count,
     likes: data.digg_count,
     comments: data.comment_count,
+    ...(songInfo ? { songInfo } : {}),
     formats,
     images: rawImages.length > 0 ? rawImages : undefined,
     isPhotoSlide,
