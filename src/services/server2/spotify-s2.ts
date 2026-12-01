@@ -715,33 +715,71 @@ export async function resolveSpotifyFullAudioServer2(
     throw new Error(`Server 2 Spotify: Sumber lagu penuh untuk "${title}" tidak ditemukan.`);
   }
 
-  // 3. Resolve best matching candidate to direct MP3 CDN via SaveTube multi-CDN and verify CDN health
+  // 3. Resolve best matching candidate to direct MP3 CDN via SaveTube/CNVMP3/Clipto multi-engine and verify CDN health
+  const getAudioReferer = (dlUrl: string): string => {
+    if (dlUrl.includes('minecnv.com') || dlUrl.includes('cnvmp3.com')) return 'https://cnvmp3.com/';
+    if (dlUrl.includes('savetube')) return 'https://save-tube.com/';
+    if (dlUrl.includes('googlevideo') || dlUrl.includes('youtube')) return 'https://www.youtube.com/';
+    return '';
+  };
+
+  const probeSpotifyAudioUrl = async (dlUrl: string): Promise<boolean> => {
+    const ref = getAudioReferer(dlUrl);
+    const headerVariants: Array<Record<string, string>> = ref
+      ? [
+          { 'User-Agent': DESKTOP_UA, 'Accept': '*/*', 'Referer': ref, 'Range': 'bytes=0-1023' },
+          { 'User-Agent': DESKTOP_UA, 'Accept': '*/*', 'Referer': ref },
+          { 'User-Agent': DESKTOP_UA, 'Accept': '*/*', 'Range': 'bytes=0-1023' }
+        ]
+      : [{ 'User-Agent': DESKTOP_UA, 'Accept': '*/*', 'Range': 'bytes=0-1023' }];
+
+    for (const headers of headerVariants) {
+      try {
+        const probe = await fetch(dlUrl, {
+          method: 'GET',
+          headers,
+          signal: AbortSignal.timeout(6000)
+        });
+        if (probe.status >= 400 && probe.status !== 416) {
+          try { await probe.body?.cancel(); } catch {}
+          continue;
+        }
+        const ct = (probe.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('text/html') || ct.includes('application/json') || ct.includes('text/xml') || ct.includes('application/xml')) {
+          try { await probe.body?.cancel(); } catch {}
+          continue;
+        }
+        try { await probe.body?.cancel(); } catch {}
+        return true;
+      } catch {
+        // Allow next header variant or proxy-download to attempt full fetch if range probe hits transient timeout
+        return true;
+      }
+    }
+    return false;
+  };
+
   for (const cand of candidates.slice(0, 3)) {
     try {
       const ytUrl = `https://www.youtube.com/watch?v=${cand.videoId}`;
       const resolved = await resolveYouTubeServer2(ytUrl, 'yt-s2-audio-320', '320 kbps', 'audio');
-      const dlUrl = resolved?.downloadUrl;
+      let dlUrl = resolved?.downloadUrl;
       if (dlUrl && dlUrl.startsWith('http') && !dlUrl.includes('mp3-preview') && !dlUrl.includes('mzstatic.com')) {
-        let healthy = true;
-        try {
-          const probe = await fetch(dlUrl, {
-            method: 'GET',
-            headers: {
-              'User-Agent': DESKTOP_UA,
-              'Range': 'bytes=0-1023'
-            },
-            signal: AbortSignal.timeout(6000)
-          });
-          if (probe.status >= 400 && probe.status !== 416) {
-            healthy = false;
+        let healthy = await probeSpotifyAudioUrl(dlUrl);
+        if (!healthy) {
+          let failedHost = '';
+          try { failedHost = new URL(dlUrl).hostname.toLowerCase(); } catch {}
+          const altResolved = await resolveYouTubeServer2(
+            ytUrl,
+            'yt-s2-audio-320',
+            '320 kbps',
+            'audio',
+            { forceRefresh: true, excludeCdnHost: failedHost }
+          ).catch(() => null);
+          if (altResolved?.downloadUrl && altResolved.downloadUrl !== dlUrl) {
+            dlUrl = altResolved.downloadUrl;
+            healthy = await probeSpotifyAudioUrl(dlUrl);
           }
-          const ct = (probe.headers.get('content-type') || '').toLowerCase();
-          if (ct.includes('text/html')) {
-            healthy = false;
-          }
-        } catch {
-          // Allow proxy-download to attempt full fetch if range probe hits transient timeout
-          healthy = true;
         }
 
         if (healthy) {

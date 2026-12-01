@@ -58,7 +58,7 @@ export const PhotoSlideCard: React.FC<PhotoSlideCardProps> = ({ media }) => {
       const filename = `${sanitizedTitle}_slide_${currentIndex + 1}.jpg`;
 
       // Use backend proxy to trigger direct attachment download
-      const proxyUrl = `/api/proxy-download?url=${encodeURIComponent(currentImage)}&filename=${encodeURIComponent(filename)}`;
+      const proxyUrl = `/api/proxy-download?url=${encodeURIComponent(currentImage)}&filename=${encodeURIComponent(filename)}&platform=${encodeURIComponent(media.platform)}&sourceUrl=${encodeURIComponent(media.url)}`;
       const link = document.createElement('a');
       link.href = proxyUrl;
       link.download = filename;
@@ -97,8 +97,12 @@ export const PhotoSlideCard: React.FC<PhotoSlideCardProps> = ({ media }) => {
         setZipProgress(`Mengunduh foto ${i + 1} dari ${total}...`);
         const imgUrl = images[i];
 
-        const proxyFetchUrl = `/api/proxy-download?url=${encodeURIComponent(imgUrl)}&filename=photo_${i + 1}.jpg`;
-        const res = await fetch(proxyFetchUrl);
+        const proxyFetchUrl = `/api/proxy-download?url=${encodeURIComponent(imgUrl)}&filename=photo_${i + 1}.jpg&platform=${encodeURIComponent(media.platform)}&sourceUrl=${encodeURIComponent(media.url)}`;
+        let res = await fetch(proxyFetchUrl);
+        if (!res.ok && res.status >= 500) {
+          await new Promise((r) => setTimeout(r, 400));
+          res = await fetch(`${proxyFetchUrl}&_rt=1`);
+        }
 
         if (!res.ok) {
           throw new Error(`Gagal mengambil foto ke-${i + 1}`);

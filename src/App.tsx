@@ -716,93 +716,118 @@ export default function App() {
     const endPct = options?.endPct ?? 97;
     const onProgress = options?.onProgress;
     const onStatusText = options?.onStatusText;
+    const mimeType = getMimeTypeForExtension(expectedExt);
 
-    const res = await fetch(downloadHref, { credentials: 'same-origin' });
-    const rawCt = (res.headers.get('content-type') || '').toLowerCase();
+    const attemptDownload = async (attemptHref: string): Promise<Blob> => {
+      const res = await fetch(attemptHref, { credentials: 'same-origin' });
+      const rawCt = (res.headers.get('content-type') || '').toLowerCase();
 
-    if (!res.ok) {
+      if (!res.ok) {
+        let serverMsg = `Gagal mengunduh berkas dari server (HTTP ${res.status}).`;
+        if (rawCt.includes('application/json')) {
+          try {
+            const errJson = await res.json();
+            if (errJson?.error) serverMsg = String(errJson.error);
+          } catch {}
+        }
+        throw Object.assign(new Error(serverMsg), { httpStatus: res.status });
+      }
+
+      if (rawCt.includes('text/html') || rawCt.includes('application/xhtml+xml')) {
+        throw Object.assign(new Error('Respon server berupa halaman HTML, bukan berkas media asli. Silakan coba lagi.'), { retryable: true });
+      }
       if (rawCt.includes('application/json')) {
+        let jsonErrMsg = 'Server mengembalikan data JSON, bukan berkas media.';
         try {
           const errJson = await res.json();
-          if (errJson?.error) throw new Error(String(errJson.error));
-        } catch (parseErr: any) {
-          if (parseErr?.message) throw parseErr;
+          if (errJson?.error) jsonErrMsg = String(errJson.error);
+        } catch {}
+        throw Object.assign(new Error(jsonErrMsg), { retryable: true });
+      }
+
+      const contentLen = Number(res.headers.get('content-length') || 0);
+      const reader = res.body?.getReader();
+
+      if (!reader) {
+        const fallbackBuf = new Uint8Array(await res.arrayBuffer());
+        if (fallbackBuf.byteLength < 256) {
+          throw Object.assign(new Error('Berkas media dari server kosong atau rusak.'), { retryable: true });
+        }
+        const errSig = isChunkHtmlOrJsonError(fallbackBuf);
+        if (errSig) throw Object.assign(new Error(errSig), { retryable: true });
+        return new Blob([fallbackBuf], { type: mimeType });
+      }
+
+      const chunks: BlobPart[] = [];
+      let received = 0;
+      let checkedFirstChunk = false;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+
+        if (!checkedFirstChunk) {
+          checkedFirstChunk = true;
+          const errSig = isChunkHtmlOrJsonError(value);
+          if (errSig) {
+            try { await reader.cancel(); } catch {}
+            throw Object.assign(new Error(errSig), { retryable: true });
+          }
+        }
+
+        chunks.push(value);
+        received += value.byteLength;
+
+        if (onProgress) {
+          if (contentLen > 0) {
+            const ratio = Math.min(1, received / contentLen);
+            onProgress(Math.round(startPct + ratio * (endPct - startPct)));
+          } else {
+            const approxRatio = 1 - Math.exp(-received / (4 * 1024 * 1024));
+            onProgress(Math.round(startPct + approxRatio * (endPct - startPct)));
+          }
+        }
+        if (onStatusText) {
+          if (contentLen > 0) {
+            const pctVal = Math.min(99, Math.round((received / contentLen) * 100));
+            onStatusText(`Mengunduh berkas asli... ${pctVal}% (${formatBytes(received)})`);
+          } else {
+            onStatusText(`Mengunduh berkas asli... ${formatBytes(received)}`);
+          }
         }
       }
-      throw new Error(`Gagal mengunduh berkas dari server (HTTP ${res.status}).`);
-    }
 
-    if (rawCt.includes('text/html') || rawCt.includes('application/xhtml+xml')) {
-      throw new Error('Respon server berupa halaman HTML, bukan berkas media asli. Silakan coba lagi.');
-    }
-    if (rawCt.includes('application/json')) {
+      if (received < 256) {
+        throw Object.assign(new Error('Berkas media dari server kosong atau tidak lengkap.'), { retryable: true });
+      }
+
+      return new Blob(chunks, { type: mimeType });
+    };
+
+    const maxAttempts = 2;
+    let lastError: any = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        const errJson = await res.json();
-        throw new Error(errJson?.error || 'Server mengembalikan data JSON, bukan berkas media.');
-      } catch (e: any) {
-        if (e?.message) throw e;
-      }
-    }
-
-    const mimeType = getMimeTypeForExtension(expectedExt);
-    const contentLen = Number(res.headers.get('content-length') || 0);
-    const reader = res.body?.getReader();
-
-    if (!reader) {
-      const fallbackBuf = new Uint8Array(await res.arrayBuffer());
-      if (fallbackBuf.byteLength < 256) {
-        throw new Error('Berkas media dari server kosong atau rusak.');
-      }
-      const errSig = isChunkHtmlOrJsonError(fallbackBuf);
-      if (errSig) throw new Error(errSig);
-      return new Blob([fallbackBuf], { type: mimeType });
-    }
-
-    const chunks: BlobPart[] = [];
-    let received = 0;
-    let checkedFirstChunk = false;
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-
-      if (!checkedFirstChunk) {
-        checkedFirstChunk = true;
-        const errSig = isChunkHtmlOrJsonError(value);
-        if (errSig) {
-          try { await reader.cancel(); } catch {}
-          throw new Error(errSig);
+        const targetHref = attempt === 0
+          ? downloadHref
+          : `${downloadHref}${downloadHref.includes('?') ? '&' : '?'}_rt=${attempt}`;
+        return await attemptDownload(targetHref);
+      } catch (err: any) {
+        lastError = err;
+        const status = Number(err?.httpStatus || 0);
+        const isClientPermanentError = status === 400 || status === 401 || status === 404 || status === 413 || status === 422;
+        if (attempt < maxAttempts - 1 && !isClientPermanentError) {
+          if (onStatusText) {
+            onStatusText('Menghubungkan ulang ke server sumber...');
+          }
+          await new Promise((r) => setTimeout(r, 450));
+          continue;
         }
-      }
-
-      chunks.push(value);
-      received += value.byteLength;
-
-      if (onProgress) {
-        if (contentLen > 0) {
-          const ratio = Math.min(1, received / contentLen);
-          onProgress(Math.round(startPct + ratio * (endPct - startPct)));
-        } else {
-          const approxRatio = 1 - Math.exp(-received / (4 * 1024 * 1024));
-          onProgress(Math.round(startPct + approxRatio * (endPct - startPct)));
-        }
-      }
-      if (onStatusText) {
-        if (contentLen > 0) {
-          const pctVal = Math.min(99, Math.round((received / contentLen) * 100));
-          onStatusText(`Mengunduh berkas asli... ${pctVal}% (${formatBytes(received)})`);
-        } else {
-          onStatusText(`Mengunduh berkas asli... ${formatBytes(received)}`);
-        }
+        throw err;
       }
     }
-
-    if (received < 256) {
-      throw new Error('Berkas media dari server kosong atau tidak lengkap.');
-    }
-
-    return new Blob(chunks, { type: mimeType });
+    throw lastError || new Error('Gagal mengunduh berkas dari tautan sumber.');
   };
 
   const triggerBlobDownload = (blob: Blob, filename: string) => {
@@ -2094,18 +2119,25 @@ export default function App() {
           const isPng = /\.(png)(?:[?#]|$)/i.test(imgUrl);
           const photoExt = isPng ? 'png' : 'jpg';
           const photoEntryName = `${sanitizedTitle}_foto_${String(i + 1).padStart(2, '0')}.${photoExt}`;
-          const res = await fetch(
-            `/api/proxy-download?url=${encodeURIComponent(imgUrl)}&filename=${encodeURIComponent(photoEntryName)}&platform=${encodeURIComponent(media.platform)}&sourceUrl=${encodeURIComponent(media.url)}`,
-            { credentials: 'same-origin' }
-          );
-          if (res.ok) {
-            const ct = (res.headers.get('content-type') || '').toLowerCase();
-            if (!ct.includes('text/html') && !ct.includes('application/json')) {
-              const imgBlob = await res.blob();
-              if (imgBlob.size >= 500) {
-                folder.file(photoEntryName, imgBlob);
-                downloadedPhotoCount++;
+          const slideProxyHref = `/api/proxy-download?url=${encodeURIComponent(imgUrl)}&filename=${encodeURIComponent(photoEntryName)}&platform=${encodeURIComponent(media.platform)}&sourceUrl=${encodeURIComponent(media.url)}&server=${encodeURIComponent(serverMode)}`;
+
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const res = await fetch(attempt === 0 ? slideProxyHref : `${slideProxyHref}&_rt=1`, { credentials: 'same-origin' });
+              if (res.ok) {
+                const ct = (res.headers.get('content-type') || '').toLowerCase();
+                if (!ct.includes('text/html') && !ct.includes('application/json')) {
+                  const imgBlob = await res.blob();
+                  if (imgBlob.size >= 500) {
+                    folder.file(photoEntryName, imgBlob);
+                    downloadedPhotoCount++;
+                    break;
+                  }
+                }
               }
+            } catch {}
+            if (attempt === 0) {
+              await new Promise((r) => setTimeout(r, 300));
             }
           }
         }

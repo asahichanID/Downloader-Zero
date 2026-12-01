@@ -560,21 +560,24 @@ async function resolveCnvmp3Download(
   videoId: string,
   requestedHeight: number,
   isAudio: boolean,
-  requestedKbps: number
+  requestedKbps: number,
+  forceRefresh = false
 ): Promise<{ downloadUrl: string; quality: string }> {
-  const { title } = await fetchCnvVideoData(canonicalUrl, videoId);
+  const { title } = await fetchCnvVideoData(canonicalUrl, videoId, forceRefresh);
   const cleanTitle = sanitizeCnvTitle(title);
 
   if (isAudio) {
     const primaryCode = mapKbpsToCnvAudioQuality(requestedKbps);
     const audioCodes = primaryCode === 4 ? [4, 1, 0] : [primaryCode, 4, 1];
     for (const code of audioCodes) {
-      const dbUrl = await checkCnvDatabase(videoId, code, 1);
-      if (dbUrl) {
-        return {
-          downloadUrl: dbUrl,
-          quality: `MP3 Audio (${requestedKbps || 128} kbps)`
-        };
+      if (!forceRefresh) {
+        const dbUrl = await checkCnvDatabase(videoId, code, 1);
+        if (dbUrl) {
+          return {
+            downloadUrl: dbUrl,
+            quality: `MP3 Audio (${requestedKbps || 128} kbps)`
+          };
+        }
       }
       const dlUrl = await callCnvConvert(canonicalUrl, code, cleanTitle, 1);
       if (dlUrl) {
@@ -597,13 +600,15 @@ async function resolveCnvmp3Download(
   const candidateQualities = [...new Set([clampedStart, 720, 480, 360])];
 
   for (const q of candidateQualities) {
-    const dbUrl = await checkCnvDatabase(videoId, q, 0);
-    if (dbUrl) {
-      const meta = mapNumericQualityToMeta(q);
-      return {
-        downloadUrl: dbUrl,
-        quality: `${meta.res} MP4`
-      };
+    if (!forceRefresh) {
+      const dbUrl = await checkCnvDatabase(videoId, q, 0);
+      if (dbUrl) {
+        const meta = mapNumericQualityToMeta(q);
+        return {
+          downloadUrl: dbUrl,
+          quality: `${meta.res} MP4`
+        };
+      }
     }
     const dlUrl = await callCnvConvert(canonicalUrl, q, cleanTitle, 0);
     if (dlUrl) {
@@ -616,6 +621,67 @@ async function resolveCnvmp3Download(
   }
 
   throw new Error('Server 2 YouTube: Gagal menyiapkan stream video untuk resolusi ini.');
+}
+
+async function resolveCliptoYouTubeDownload(
+  canonicalUrl: string,
+  videoId: string,
+  requestedHeight: number,
+  isAudio: boolean,
+  requestedKbps: number,
+  excludeHost = ''
+): Promise<{ downloadUrl: string; quality: string } | null> {
+  if (excludeHost.includes('clipto')) return null;
+  if (videoId) {
+    cliptoInfoCache.delete(videoId);
+  }
+  const info = await fetchCliptoYouTubeInfo(canonicalUrl, videoId);
+  if (!info?.medias?.length) return null;
+
+  const validMedias = info.medias.filter(
+    (m) => typeof m?.url === 'string' && isPublicHttpUrl(m.url)
+  );
+  if (validMedias.length === 0) return null;
+
+  if (isAudio) {
+    const audioCand =
+      validMedias.find((m) => m.type === 'audio' && m.extension?.toLowerCase() === 'mp3') ||
+      validMedias.find((m) => m.type === 'audio' || m.is_audio) ||
+      validMedias.find((m) => m.type === 'video' && Number(m.height || 0) <= 360) ||
+      validMedias[0];
+    if (audioCand?.url) {
+      return {
+        downloadUrl: audioCand.url,
+        quality: `MP3 Audio (${requestedKbps || 128} kbps)`
+      };
+    }
+    return null;
+  }
+
+  const videoCands = validMedias
+    .filter((m) => m.type === 'video' && (m.is_audio !== false || !validMedias.some((v) => v.type === 'video' && v.is_audio !== false)))
+    .map((m) => {
+      let h = Number(m.height) || 0;
+      if (!h && typeof m.quality === 'string') {
+        const qm = m.quality.match(/(\d{3,4})p/i);
+        if (qm?.[1]) h = Number(qm[1]);
+      }
+      return { url: m.url!, height: h };
+    })
+    .sort((a, b) => b.height - a.height);
+
+  const chosen =
+    videoCands.find((v) => v.height > 0 && v.height <= requestedHeight) ||
+    videoCands[0];
+
+  if (chosen?.url) {
+    const meta = mapNumericQualityToMeta(chosen.height || 720);
+    return {
+      downloadUrl: chosen.url,
+      quality: `${meta.res} MP4`
+    };
+  }
+  return null;
 }
 
 async function getSaveTubeCdnHost(forceRefresh = false): Promise<string> {
@@ -677,7 +743,7 @@ async function fetchSaveTubeInfo(
         ...rawCandidates.filter((c) => c.toLowerCase() === excludeCdnHost)
       ]
     : rawCandidates
-  ).slice(0, 2);
+  ).slice(0, 3);
 
   const queryCdn = async (cdn: string): Promise<{ cdn: string; info: SaveTubeInfo }> => {
     const res = await fetch(`https://${cdn}/v2/info`, {
@@ -1074,11 +1140,16 @@ export async function resolveYouTubeServer2(
   const kbpsMatch = combinedHint.match(/(\d{2,3})\s*(?:kbps)?/);
   const requestedKbps = kbpsMatch?.[1] ? Number(kbpsMatch[1]) : 128;
 
-  // Attempt SaveTube first only if not on cooldown
   const excludeHost = (options?.excludeCdnHost || '').toLowerCase();
-  if (!excludeHost.includes('minecnv')) {
+  const isFromMineCnv = excludeHost.includes('minecnv') || excludeHost.includes('cnvmp3');
+  const isFromSaveTube = excludeHost.includes('savetube');
+
+  const trySaveTubeEngine = async (forceStRefresh: boolean): Promise<{ downloadUrl: string; quality?: string } | null> => {
     try {
-      const { cdn, info } = await fetchSaveTubeInfo(canonicalUrl, videoId, options);
+      const { cdn, info } = await fetchSaveTubeInfo(canonicalUrl, videoId, {
+        forceRefresh: forceStRefresh,
+        excludeCdnHost: isFromSaveTube ? excludeHost : options?.excludeCdnHost
+      });
 
       const callSaveTubeDownload = async (
         downloadType: 'video' | 'audio',
@@ -1182,11 +1253,54 @@ export async function resolveYouTubeServer2(
           }
         }
       }
-    } catch {
-      // Fall through cleanly to CNV engine
+    } catch {}
+    return null;
+  };
+
+  // Dynamic 3-engine waterfall respecting excludeHost so retries never loop back onto the same failing engine
+  const engineOrder: Array<'savetube' | 'cnvmp3' | 'clipto'> = isFromMineCnv
+    ? ['savetube', 'clipto', 'cnvmp3']
+    : isFromSaveTube
+      ? ['cnvmp3', 'clipto', 'savetube']
+      : ['savetube', 'cnvmp3', 'clipto'];
+
+  let lastErr: any = null;
+  for (const engine of engineOrder) {
+    if (engine === 'savetube') {
+      // Force bypass cooldown if previous engine failed on minecnv/clipto or explicit forceRefresh
+      const stRes = await trySaveTubeEngine(Boolean(options?.forceRefresh) || isFromMineCnv);
+      if (stRes?.downloadUrl) return stRes;
+    } else if (engine === 'cnvmp3') {
+      try {
+        const cnvRes = await resolveCnvmp3Download(
+          canonicalUrl,
+          videoId,
+          requestedHeight,
+          isAudio,
+          requestedKbps,
+          Boolean(options?.forceRefresh) || isFromMineCnv
+        );
+        if (cnvRes?.downloadUrl) return cnvRes;
+      } catch (e) {
+        lastErr = e;
+      }
+    } else if (engine === 'clipto') {
+      try {
+        const clRes = await resolveCliptoYouTubeDownload(
+          canonicalUrl,
+          videoId,
+          requestedHeight,
+          isAudio,
+          requestedKbps,
+          excludeHost
+        );
+        if (clRes?.downloadUrl) return clRes;
+      } catch (e) {
+        lastErr = e;
+      }
     }
   }
 
-  return await resolveCnvmp3Download(canonicalUrl, videoId, requestedHeight, isAudio, requestedKbps);
+  throw lastErr || new Error('Server 2 YouTube gagal menyiapkan tautan unduhan.');
 }
 

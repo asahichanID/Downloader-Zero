@@ -888,6 +888,27 @@ export async function resolvePinterestServer2(
   const pinId = extractPinId(canonicalUrl);
   const pinData = pinId && /^\d+$/.test(pinId) ? await fetchPinResourceJson(pinId) : null;
 
+  if (type === 'photos') {
+    const rawPhoto = pickBestRawImageFromMap(pinData?.images)?.url || '';
+    if (rawPhoto) {
+      const upgraded = (await upgradeToUltraHdOriginal(rawPhoto)) || rawPhoto;
+      return {
+        downloadUrl: upgraded,
+        quality: targetResolution || 'HD Foto',
+        resolution: targetResolution || 'HD Foto'
+      };
+    }
+    const fb = await scrapePinterestHtmlFallback(canonicalUrl);
+    const fbPhoto = fb?.photoUrls?.[0] || fb?.thumbnail || '';
+    if (fbPhoto) {
+      return {
+        downloadUrl: fbPhoto,
+        quality: targetResolution || 'HD Foto',
+        resolution: targetResolution || 'HD Foto'
+      };
+    }
+  }
+
   let videoListObj: any = pinData?.videos?.video_list || null;
   if (!videoListObj && Array.isArray(pinData?.carousel_data?.carousel_slots)) {
     const slotWithVid = pinData.carousel_data.carousel_slots.find((s: any) => s?.videos?.video_list);
