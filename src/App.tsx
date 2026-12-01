@@ -809,9 +809,13 @@ export default function App() {
     let lastError: any = null;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
-        const targetHref = attempt === 0
-          ? downloadHref
-          : `${downloadHref}${downloadHref.includes('?') ? '&' : '?'}_rt=${attempt}`;
+        let targetHref = downloadHref;
+        if (attempt > 0) {
+          if (/[?&]server=server[12]\b/i.test(targetHref)) {
+            targetHref = targetHref.replace(/([?&]server=)server[12]\b/i, '$1auto');
+          }
+          targetHref = `${targetHref}${targetHref.includes('?') ? '&' : '?'}_rt=${attempt}`;
+        }
         return await attemptDownload(targetHref);
       } catch (err: any) {
         lastError = err;
@@ -819,7 +823,7 @@ export default function App() {
         const isClientPermanentError = status === 400 || status === 401 || status === 404 || status === 413 || status === 422;
         if (attempt < maxAttempts - 1 && !isClientPermanentError) {
           if (onStatusText) {
-            onStatusText('Menghubungkan ulang ke server sumber...');
+            onStatusText('Menghubungkan ulang ke server cadangan...');
           }
           await new Promise((r) => setTimeout(r, 450));
           continue;
@@ -1067,38 +1071,59 @@ export default function App() {
     try {
       let meta: MediaMetadata | null = null;
 
-      let backendExplicitError: string | null = null;
-      try {
-        const response = await fetch('/api/extract', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: trimmed, apiKey: customKey, server: serverMode })
-        });
-
-        const ct = response.headers.get('content-type') || '';
-        if (ct.includes('application/json')) {
-          const result = await response.json();
-          if (response.ok && result && result.success && result.data) {
-            meta = result.data;
-          } else if (result?.error && response.status >= 400) {
-            backendExplicitError = result.error;
+      const tryBackendExtract = async (srvMode: ServerMode): Promise<{ meta: MediaMetadata | null; errMsg: string | null }> => {
+        try {
+          const response = await fetch('/api/extract', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: trimmed, apiKey: customKey, server: srvMode })
+          });
+          const ct = response.headers.get('content-type') || '';
+          if (ct.includes('application/json')) {
+            const result = await response.json();
+            if (response.ok && result && result.success && result.data) {
+              return { meta: result.data, errMsg: null };
+            }
+            if (result?.error && response.status >= 400) {
+              return { meta: null, errMsg: result.error };
+            }
           }
+        } catch (backendErr) {
+          console.warn('Backend extract notice:', backendErr);
         }
-      } catch (backendErr) {
-        console.warn('Backend extract notice, falling back to direct client extractor:', backendErr);
+        return { meta: null, errMsg: null };
+      };
+
+      const firstAttempt = await tryBackendExtract(serverMode);
+      meta = firstAttempt.meta;
+      let backendExplicitError: string | null = firstAttempt.errMsg;
+
+      // Flexible failover: if chosen server failed or returned error, automatically retry with alternate/auto server
+      if (!meta && serverMode !== 'auto') {
+        const altMode: ServerMode = serverMode === 'server1' ? 'server2' : 'auto';
+        const secondAttempt = await tryBackendExtract(altMode);
+        if (secondAttempt.meta) {
+          meta = secondAttempt.meta;
+          backendExplicitError = null;
+        } else if (secondAttempt.errMsg) {
+          backendExplicitError = secondAttempt.errMsg;
+        }
       }
 
-      if (backendExplicitError) {
-        throw new Error(backendExplicitError);
-      }
-
-      // Client-side fallback: extract directly in client only if backend endpoint was unavailable
+      // Client-side flexible fallback if backend did not succeed
       if (!meta) {
-        meta = await extractMedia(trimmed, customKey, serverMode);
+        try {
+          meta = await extractMedia(trimmed, customKey, 'auto');
+        } catch (clientErr: any) {
+          if (backendExplicitError) {
+            throw new Error(backendExplicitError);
+          }
+          throw clientErr;
+        }
       }
 
       if (!meta) {
-        throw new Error('Gagal mengekstrak media dari link yang diberikan.');
+        throw new Error(backendExplicitError || 'Gagal mengekstrak media dari link yang diberikan.');
       }
 
       setCachedExtract(trimmed, serverMode, customKey, meta);
@@ -1182,7 +1207,7 @@ export default function App() {
             let startJobError = '';
             const loaderFormat = mapFormatForLoader(targetFormat);
 
-            try {
+            const tryStartJobInstant = async (srvMode: ServerMode) => {
               const startRes = await fetch('/api/start-job', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -1194,7 +1219,7 @@ export default function App() {
                   quality: targetFormat.quality,
                   type: targetFormat.type,
                   url: mediaData.url,
-                  server: serverMode,
+                  server: srvMode,
                   apiKey: customKey
                 })
               });
@@ -1210,11 +1235,24 @@ export default function App() {
                       ? { dashAudioUrl: startData.dashAudioUrl }
                       : {})
                   };
-                } else if (startRes.ok && startData.id) {
+                  return true;
+                }
+                if (startRes.ok && startData.id) {
                   jobId = startData.id;
-                } else if (startData?.error) {
+                  return true;
+                }
+                if (startData?.error) {
                   startJobError = startData.error;
                 }
+              }
+              return false;
+            };
+
+            try {
+              const okFirst = await tryStartJobInstant(serverMode);
+              if (!okFirst && serverMode !== 'auto') {
+                setInstantStatusText('Mencoba server cadangan...');
+                await tryStartJobInstant(serverMode === 'server1' ? 'server2' : 'auto');
               }
             } catch (e: any) {
               console.warn('Instant start job notice:', e);
@@ -1382,7 +1420,7 @@ export default function App() {
       if (!finalUrl || !finalUrl.startsWith('http') || targetFormat.needsResolution) {
         const loaderFormat = mapFormatForLoader(targetFormat);
         setDownloadStatusText(`Menyiapkan ${targetFormat.quality}...`);
-        try {
+        const tryStartJobPreview = async (srvMode: ServerMode) => {
           const startRes = await fetch('/api/start-job', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1394,7 +1432,7 @@ export default function App() {
               quality: targetFormat.quality,
               type: targetFormat.type,
               url: mediaData.url,
-              server: serverMode,
+              server: srvMode,
               apiKey: customKey
             })
           });
@@ -1410,11 +1448,24 @@ export default function App() {
                   ? { dashAudioUrl: startData.dashAudioUrl }
                   : {})
               };
-            } else if (startRes.ok && startData.id) {
+              return true;
+            }
+            if (startRes.ok && startData.id) {
               jobId = startData.id;
-            } else if (startData?.error) {
+              return true;
+            }
+            if (startData?.error) {
               startJobError = startData.error;
             }
+          }
+          return false;
+        };
+
+        try {
+          const okFirst = await tryStartJobPreview(serverMode);
+          if (!okFirst && serverMode !== 'auto') {
+            setDownloadStatusText('Mencoba server cadangan...');
+            await tryStartJobPreview(serverMode === 'server1' ? 'server2' : 'auto');
           }
         } catch (e: any) {
           console.warn('Start job notice:', e);

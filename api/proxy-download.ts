@@ -6,7 +6,7 @@ import path from 'path';
 import { spawn } from 'child_process';
 import NodeID3 from 'node-id3';
 import ffmpegStaticPath from 'ffmpeg-static';
-import { extractMedia, detectPlatform, resolveTikTokDownload, resolveYouTubeServer2, resolveSpotifyFullAudioServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2 } from './_utils/scraper.ts';
+import { extractMedia, detectPlatform, resolveTikTokDownload, resolveYouTubeServer2, resolveSpotifyFullAudioServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, isNeoxrKeyKnownLimited } from './_utils/scraper.ts';
 import { getTikTokCdnCookieForUrl } from '../src/services/server2/tiktok-s2.ts';
 import { isSafePublicUrl, sanitizeFilename } from '../src/services/security.ts';
 
@@ -138,7 +138,7 @@ async function ensureMp3TargetBitrate(inputBuffer: Buffer, targetBitrate: string
           return await runFfmpegWithBin(bin, false);
         } catch (secondErr: any) {
           lastErr = secondErr;
-          break;
+          continue;
         }
       }
     }
@@ -191,7 +191,7 @@ async function muxVideoAndAudioToMp4(videoBuffer: Buffer, audioBuffer: Buffer | 
       } catch (err: any) {
         lastErr = err;
         if (err?.code === 'ENOENT' || err?.code === 'EACCES') continue;
-        break;
+        continue;
       }
     }
     throw lastErr || new Error('Gagal menggabungkan trek video dan audio MP4.');
@@ -619,7 +619,7 @@ export default async function handler(req: any, res: any) {
       ) {
         let resolvedOk = false;
 
-        if (reqServerMode !== 'server2') {
+        if (reqServerMode !== 'server2' && !(reqServerMode === 'auto' && isNeoxrKeyKnownLimited(neoxrKey))) {
           try {
             const neoRes = await fetch(
               `https://api.neoxr.eu/api/spotify?url=${encodeURIComponent(directAudioUrl)}&apikey=${encodeURIComponent(neoxrKey)}`,
@@ -648,13 +648,40 @@ export default async function handler(req: any, res: any) {
           }
         }
 
-        if (!resolvedOk && reqServerMode !== 'server1') {
+        if (!resolvedOk) {
           try {
             await resolveViaServer2Spotify(directAudioUrl);
             resolvedOk = true;
           } catch (s2Err: any) {
             console.warn('[Spotify Download] Server 2 resolve error:', s2Err?.message || s2Err);
           }
+        }
+
+        if (!resolvedOk && reqServerMode === 'server2') {
+          try {
+            const neoRes = await fetch(
+              `https://api.neoxr.eu/api/spotify?url=${encodeURIComponent(directAudioUrl)}&apikey=${encodeURIComponent(neoxrKey)}`,
+              {
+                headers: { 'User-Agent': 'Mozilla/5.0' },
+                signal: AbortSignal.timeout(12000)
+              }
+            );
+            if (neoRes.ok) {
+              const neoJson = await neoRes.json();
+              const fullSongUrl = neoJson.data?.url || neoJson.data?.download || neoJson.data?.link;
+              if (
+                fullSongUrl &&
+                typeof fullSongUrl === 'string' &&
+                fullSongUrl.startsWith('http') &&
+                !fullSongUrl.includes('mp3-preview') &&
+                !fullSongUrl.includes('mzstatic.com')
+              ) {
+                directAudioUrl = fullSongUrl;
+                resolvedOk = true;
+                resolvedViaServer1 = true;
+              }
+            }
+          } catch {}
         }
 
         if (!resolvedOk || directAudioUrl.includes('spotify.com') || directAudioUrl.includes('spotify.link')) {
@@ -753,14 +780,14 @@ export default async function handler(req: any, res: any) {
       };
 
       let fetchedAudio = await fetchAudioBufferFromUrl(directAudioUrl);
-      if (!fetchedAudio.ok && reqServerMode !== 'server1' && (resolvedViaServer1 || (sourceUrl && sourceUrl.includes('spotify')) || targetUrl.includes('spotify'))) {
+      if (!fetchedAudio.ok && (resolvedViaServer1 || (sourceUrl && sourceUrl.includes('spotify')) || targetUrl.includes('spotify'))) {
         try {
           const fallbackSource = (sourceUrl && sourceUrl.includes('spotify')) ? sourceUrl : targetUrl;
           await resolveViaServer2Spotify(fallbackSource);
           fetchedAudio = await fetchAudioBufferFromUrl(directAudioUrl);
         } catch {}
       }
-      if (!fetchedAudio.ok && reqServerMode !== 'server2' && !resolvedViaServer1) {
+      if (!fetchedAudio.ok && !resolvedViaServer1) {
         const spSource = (sourceUrl && sourceUrl.includes('spotify')) ? sourceUrl : targetUrl;
         if (spSource.includes('spotify.com') || spSource.includes('spotify.link')) {
           try {
@@ -1271,7 +1298,7 @@ export default async function handler(req: any, res: any) {
           }
         }
 
-        if (detected === 'youtube' && reServer !== 'server1') {
+        if (detected === 'youtube') {
           tasks.push((async () => {
             try {
               const resolvedYt = await resolveYouTubeServer2(
@@ -1286,7 +1313,7 @@ export default async function handler(req: any, res: any) {
           })());
         }
 
-        if (detected === 'facebook' && reServer !== 'server1') {
+        if (detected === 'facebook') {
           tasks.push((async () => {
             try {
               const resolvedFb = await resolveFacebookServer2(
@@ -1299,7 +1326,7 @@ export default async function handler(req: any, res: any) {
           })());
         }
 
-        if (detected === 'instagram' && reServer !== 'server1') {
+        if (detected === 'instagram') {
           tasks.push((async () => {
             try {
               const resolvedIg = await resolveInstagramServer2(
@@ -1312,7 +1339,7 @@ export default async function handler(req: any, res: any) {
           })());
         }
 
-        if (detected === 'pinterest' && reServer !== 'server1') {
+        if (detected === 'pinterest') {
           tasks.push((async () => {
             try {
               const resolvedPin = await resolvePinterestServer2(
@@ -1326,29 +1353,28 @@ export default async function handler(req: any, res: any) {
         }
 
         const hasDirectS2Resolver =
-          reServer !== 'server1' &&
-          (detected === 'tiktok' || detected === 'youtube' || detected === 'facebook' || detected === 'instagram' || detected === 'pinterest');
+          detected === 'tiktok' || detected === 'youtube' || detected === 'facebook' || detected === 'instagram' || detected === 'pinterest';
 
-        if (reServer === 'auto' || (!hasDirectS2Resolver && reServer === 'server2') || reServer === 'server1') {
-          const extractModes: Array<'server1' | 'server2'> =
-            reServer === 'auto'
-              ? (hasDirectS2Resolver ? ['server1'] : ['server2', 'server1'])
-              : [reServer];
-          for (const mode of extractModes) {
-            tasks.push((async () => {
-              try {
-                const freshMedia = await extractMedia(sourceUrl, reKey, mode);
-                pushFormatsFromMedia(freshMedia?.formats);
-              } catch {}
-            })());
-          }
+        const extractModes: Array<'server1' | 'server2'> =
+          reServer === 'server1'
+            ? (hasDirectS2Resolver ? ['server1'] : ['server1', 'server2'])
+            : hasDirectS2Resolver
+              ? (isNeoxrKeyKnownLimited(reKey) ? [] : ['server1'])
+              : ['server2', 'server1'];
+        for (const mode of extractModes) {
+          tasks.push((async () => {
+            try {
+              const freshMedia = await extractMedia(sourceUrl, reKey, mode, { forceRefresh: true });
+              pushFormatsFromMedia(freshMedia?.formats);
+            } catch {}
+          })());
         }
 
         await Promise.allSettled(tasks);
 
-        if (results.length === 0 && reServer !== 'server1' && detected !== 'youtube' && detected !== 'tiktok') {
+        if (results.length === 0) {
           try {
-            const freshMedia = await extractMedia(sourceUrl, reKey, 'server2');
+            const freshMedia = await extractMedia(sourceUrl, reKey, 'auto', { forceRefresh: true });
             pushFormatsFromMedia(freshMedia?.formats);
           } catch {}
         }
@@ -1807,6 +1833,232 @@ export default async function handler(req: any, res: any) {
       sanitizedFilename.toLowerCase().endsWith('.mp3') ||
       String(query.ext || req.query?.ext || '').toLowerCase() === 'mp3' ||
       String(query.type || req.query?.type || '').toLowerCase() === 'audio';
+
+    // Handle HLS (.m3u8) playlists (e.g. native keyless TeraBox video streams)
+    const firstChunkText = Buffer.from(firstChunk.subarray(0, 64)).toString('utf8').replace(/^\uFEFF/, '').trim();
+    const isHlsPlaylist =
+      firstChunkText.startsWith('#EXTM3U') ||
+      rawContentType.toLowerCase().includes('mpegurl');
+
+    if (isHlsPlaylist) {
+      const targetMp3Bitrate = normalizeTargetBitrate(query.bitrate || req.query?.bitrate, '192k');
+      const hlsCacheKey = `hls::${targetUrl}::${wantsMp3Output ? `mp3-${targetMp3Bitrate}` : 'mp4'}`;
+      if (!wantsMp3Output) {
+        const cachedHlsMp4 = dashMuxCache.get(hlsCacheKey)?.buffer;
+        if (cachedHlsMp4) {
+          try { await reader.cancel(); } catch {}
+          sendMp4BufferResponse(cachedHlsMp4, null);
+          return;
+        }
+      }
+
+      const playlistChunks: Buffer[] = [Buffer.from(firstChunk)];
+      let playlistBytes = firstChunk.length;
+      while (playlistBytes < 2 * 1024 * 1024) {
+        const { done, value } = await reader.read();
+        if (done || clientAborted) break;
+        if (value && value.length > 0) {
+          playlistChunks.push(Buffer.from(value));
+          playlistBytes += value.length;
+        }
+      }
+      if (clientAborted) {
+        try { await reader.cancel(); } catch {}
+        return;
+      }
+
+      let m3u8Text = Buffer.concat(playlistChunks).toString('utf8');
+      let playlistBaseUrl = remoteRes.url || targetUrl;
+      const playlistRef = getPlatformRefererForUrl(playlistBaseUrl);
+      const m3u8FetchHeaders: Record<string, string> = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        ...(playlistRef ? { Referer: playlistRef } : {})
+      };
+
+      const extractMediaSegmentUrls = (manifest: string, base: string): string[] => {
+        const out: string[] = [];
+        for (const rawLine of manifest.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith('#')) continue;
+          try {
+            const abs = new URL(line, base).toString();
+            if (/^https?:\/\//i.test(abs) && isSafePublicUrl(abs).safe) {
+              out.push(abs);
+            }
+          } catch {}
+        }
+        return out;
+      };
+
+      if (m3u8Text.includes('#EXT-X-STREAM-INF')) {
+        const variantUrls = extractMediaSegmentUrls(m3u8Text, playlistBaseUrl);
+        if (variantUrls.length > 0) {
+          try {
+            const varRes = await fetchWithHeaderTimeout(variantUrls[0], m3u8FetchHeaders, 9000);
+            if (varRes.ok) {
+              const varTxt = await varRes.text();
+              if (varTxt.includes('#EXTM3U')) {
+                m3u8Text = varTxt;
+                playlistBaseUrl = varRes.url || variantUrls[0];
+              }
+            }
+          } catch {}
+        }
+      }
+
+      const segUrls = extractMediaSegmentUrls(m3u8Text, playlistBaseUrl);
+      if (segUrls.length === 0) {
+        res.status(502).json({ success: false, error: 'Gagal memproses daftar segmen stream HLS.' });
+        return;
+      }
+
+      const segBuffers: Buffer[] = new Array(segUrls.length);
+      let totalHlsBytes = 0;
+      let nextSegIdx = 0;
+      const concurrency = Math.min(4, segUrls.length);
+      let segFetchFailed = false;
+
+      await Promise.all(
+        Array.from({ length: concurrency }, async () => {
+          while (true) {
+            if (clientAborted || segFetchFailed) break;
+            const idx = nextSegIdx++;
+            if (idx >= segUrls.length) break;
+            const segRes = await fetchWithHeaderTimeout(segUrls[idx], m3u8FetchHeaders, 20000);
+            if (!segRes.ok) {
+              segFetchFailed = true;
+              throw new Error(`Segment ${idx} HTTP ${segRes.status}`);
+            }
+            const sBuf = Buffer.from(await segRes.arrayBuffer());
+            totalHlsBytes += sBuf.length;
+            if (totalHlsBytes > MAX_VIDEO_NORMALIZE_BYTES) {
+              segFetchFailed = true;
+              throw Object.assign(new Error('Ukuran stream video melebihi batas server.'), { statusCode: 413 });
+            }
+            segBuffers[idx] = sBuf;
+          }
+        })
+      ).catch((segErr: any) => {
+        segFetchFailed = true;
+        console.warn('[api/proxy-download] HLS segment fetch error:', segErr?.message || segErr);
+      });
+
+      if (clientAborted) return;
+      if (segFetchFailed || segBuffers.some((b) => !b || b.length === 0)) {
+        res.status(502).json({ success: false, error: 'Gagal mengunduh segmen video dari tautan sumber.' });
+        return;
+      }
+
+      const rawTsBuffer = Buffer.concat(segBuffers);
+
+      const remuxTsToMp4 = async (tsBuf: Buffer): Promise<Buffer> => {
+        const uid = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const tmpIn = path.join(os.tmpdir(), `dz_api_hls_in_${uid}.ts`);
+        const tmpOut = path.join(os.tmpdir(), `dz_api_hls_out_${uid}.mp4`);
+        const bins = getFfmpegCandidates();
+        try {
+          fs.writeFileSync(tmpIn, tsBuf);
+          const runMux = (bin: string, reencode: boolean) =>
+            new Promise<Buffer>((resolve, reject) => {
+              const args = reencode
+                ? ['-y', '-i', tmpIn, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-f', 'mp4', tmpOut]
+                : ['-y', '-i', tmpIn, '-c', 'copy', '-bsf:a', 'aac_adtstoasc', '-movflags', '+faststart', '-f', 'mp4', tmpOut];
+              const ff = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+              let errTxt = '';
+              ff.stderr.on('data', (c: Buffer) => { if (errTxt.length < 1000) errTxt += c.toString('utf8'); });
+              ff.on('error', reject);
+              ff.on('close', (code) => {
+                if (code === 0 && fs.existsSync(tmpOut)) {
+                  const out = fs.readFileSync(tmpOut);
+                  if (out.length > 0) { resolve(out); return; }
+                }
+                reject(new Error(`ffmpeg hls exit ${code}: ${errTxt.slice(-240)}`));
+              });
+            });
+
+          let lastMuxErr: any = null;
+          for (const bin of bins) {
+            try {
+              return await runMux(bin, false);
+            } catch (copyErr: any) {
+              if (copyErr?.code === 'ENOENT' || copyErr?.code === 'EACCES') { lastMuxErr = copyErr; continue; }
+              try {
+                return await runMux(bin, true);
+              } catch (reErr) {
+                lastMuxErr = reErr;
+              }
+            }
+          }
+          throw lastMuxErr || new Error('Gagal menggabungkan stream HLS ke MP4.');
+        } finally {
+          try { if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn); } catch {}
+          try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch {}
+        }
+      };
+
+      if (wantsMp3Output) {
+        try {
+          let hlsMp3: Buffer;
+          try {
+            hlsMp3 = await ensureMp3TargetBitrate(rawTsBuffer, targetMp3Bitrate);
+          } catch {
+            const tmpMp4 = await remuxTsToMp4(rawTsBuffer);
+            hlsMp3 = await ensureMp3TargetBitrate(tmpMp4, targetMp3Bitrate);
+          }
+          const metaTitle = typeof query.title === 'string' ? query.title.trim() : '';
+          const metaArtist = typeof query.artist === 'string' ? query.artist.trim() : '';
+          if (metaTitle || metaArtist) {
+            try {
+              const tagged = NodeID3.write(
+                {
+                  title: metaTitle || 'Audio DownloaderZero',
+                  artist: metaArtist || (platform ? platform.toUpperCase() : 'DownloaderZero')
+                },
+                hlsMp3
+              );
+              if (Buffer.isBuffer(tagged) && tagged.length > 0) hlsMp3 = Buffer.from(tagged);
+            } catch {}
+          }
+          res.setHeader('Content-Type', 'audio/mpeg');
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader(
+            'Content-Disposition',
+            isInline
+              ? `inline; filename="${sanitizedFilename}"`
+              : `attachment; filename="${sanitizedFilename}"; filename*=UTF-8''${encodeURIComponent(sanitizedFilename)}`
+          );
+          res.setHeader('Access-Control-Allow-Origin', '*');
+          res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length, Content-Type, Content-Range, Accept-Ranges, X-Audio-Bitrate');
+          res.setHeader('Cache-Control', isInline ? 'private, max-age=300' : 'no-store, no-cache, must-revalidate, private');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('X-Audio-Bitrate', targetMp3Bitrate);
+          res.setHeader('Content-Length', hlsMp3.length);
+          res.send(hlsMp3);
+          return;
+        } catch (hlsMp3Err: any) {
+          res.status(422).json({
+            success: false,
+            error: hlsMp3Err?.message || 'Gagal mengekstrak audio MP3 dari stream HLS.'
+          });
+          return;
+        }
+      }
+
+      try {
+        const hlsMp4 = await remuxTsToMp4(rawTsBuffer);
+        storeBoundedCache(dashMuxCache, hlsCacheKey, hlsMp4, 180000, 6);
+        sendMp4BufferResponse(hlsMp4, null);
+        return;
+      } catch (hlsErr: any) {
+        console.warn('[api/proxy-download] HLS remux error:', hlsErr?.message || hlsErr);
+        res.status(502).json({
+          success: false,
+          error: hlsErr?.message || 'Gagal mengonversi stream video ke MP4.'
+        });
+        return;
+      }
+    }
+
     const isUpstreamMp3 = rawContentType.includes('audio/mpeg') || rawContentType.includes('audio/mp3');
     if (wantsMp3Output && (!isUpstreamMp3 || !isInline)) {
       const targetMp3Bitrate = normalizeTargetBitrate(query.bitrate || req.query?.bitrate, '192k');
@@ -1938,14 +2190,18 @@ export default async function handler(req: any, res: any) {
       }
     }
 
-    // Determine proper MIME type instead of generic octet-stream
+    // Determine proper MIME type instead of generic octet-stream (prefer upstream image/* when filename had default .mp4)
     let mimeType = 'application/octet-stream';
-    if (sanitizedFilename.endsWith('.mp4')) mimeType = 'video/mp4';
-    else if (sanitizedFilename.endsWith('.mp3')) mimeType = 'audio/mpeg';
-    else if (sanitizedFilename.endsWith('.jpg') || sanitizedFilename.endsWith('.jpeg')) mimeType = 'image/jpeg';
+    const hasExplicitImageType = query.type === 'photos' || rawContentType.startsWith('image/');
+    if (rawContentType.startsWith('image/') && !/\.(jpg|jpeg|png|webp|gif)$/i.test(sanitizedFilename)) {
+      mimeType = rawContentType.split(';')[0].trim();
+    } else if (sanitizedFilename.endsWith('.jpg') || sanitizedFilename.endsWith('.jpeg')) mimeType = 'image/jpeg';
     else if (sanitizedFilename.endsWith('.png')) mimeType = 'image/png';
+    else if (sanitizedFilename.endsWith('.webp')) mimeType = 'image/webp';
+    else if (sanitizedFilename.endsWith('.mp3')) mimeType = 'audio/mpeg';
     else if (sanitizedFilename.endsWith('.zip')) mimeType = 'application/zip';
-    else if (rawContentType && !rawContentType.includes('text/')) mimeType = rawContentType;
+    else if (sanitizedFilename.endsWith('.mp4') && !hasExplicitImageType) mimeType = 'video/mp4';
+    else if (rawContentType && !rawContentType.includes('text/')) mimeType = rawContentType.split(';')[0].trim();
 
     let skipBytesRemaining = 0;
     let limitOutputBytes: number | null = null;

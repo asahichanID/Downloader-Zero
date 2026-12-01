@@ -293,7 +293,7 @@ export async function resolveTikTokServer2(
   return await resolveTikTokServer2S2(url, formatId, resolution, type, options);
 }
 
-// Master Dispatcher for TikTok format download (Server 1 vs Server 2 vs Auto)
+// Master Dispatcher for TikTok format download (Server 1 <-> Server 2 flexible priority & failover)
 export async function resolveTikTokDownload(
   url: string,
   formatId: string,
@@ -303,20 +303,10 @@ export async function resolveTikTokDownload(
   apiKey?: string,
   options?: TikTokResolveOptions
 ): Promise<{ downloadUrl: string; quality?: string }> {
-  if (serverMode === 'server1') {
-    return await resolveTikTokServer1(url, formatId, resolution, type, apiKey);
-  }
-
-  if (serverMode === 'server2') {
-    return await resolveTikTokServer2(url, formatId, resolution, type, options);
-  }
-
   const failedUrl = options?.failedUrl || '';
   const failedFromServer1 = Boolean(failedUrl && failedUrl.includes('neoxr'));
 
-  // Auto / Default: Server 2 is the dedicated scraper engine for TikTok
-  // When recovering from a failed URL, skip returning an identical un-cookied failed URL and fail over to Server 1.
-  try {
+  const runS2 = async () => {
     const s2 = await resolveTikTokServer2(url, formatId, resolution, type, options);
     if (
       failedUrl &&
@@ -327,8 +317,22 @@ export async function resolveTikTokDownload(
       throw new Error('Server 2 returned identical failed TikTok stream URL.');
     }
     return s2;
+  };
+
+  if (serverMode === 'server1') {
+    try {
+      return await resolveTikTokServer1(url, formatId, resolution, type, apiKey);
+    } catch (err1) {
+      console.warn('[TikTok Resolve] Server 1 unavailable, failing over flexibly to Server 2:', err1);
+      return await runS2();
+    }
+  }
+
+  // Auto or server2: Server 2 is prioritized, failing over to Server 1 if needed
+  try {
+    return await runS2();
   } catch (err2) {
-    console.warn('[TikTok Resolve] Server 2 scraper notice, falling back to Server 1:', err2);
+    console.warn('[TikTok Resolve] Server 2 unavailable, falling back to Server 1:', err2);
     return await resolveTikTokServer1(url, formatId, resolution, type, apiKey);
   }
 }

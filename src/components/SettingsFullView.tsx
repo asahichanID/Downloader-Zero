@@ -159,19 +159,19 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
       id: 'auto',
       label: 'Otomatis',
       badge: 'Rekomendasi',
-      desc: 'Prioritas S1, cadangan S2'
+      desc: 'Pemilihan server terbaik'
     },
     {
       id: 'server1',
       label: 'Server 1',
       badge: 'Utama',
-      desc: 'API utama terkunci'
+      desc: 'Prioritas S1, cadangan ke S2'
     },
     {
       id: 'server2',
       label: 'Server 2',
       badge: 'Alternatif',
-      desc: 'API kedua terkunci'
+      desc: 'Prioritas S2, cadangan ke S1'
     }
   ];
 

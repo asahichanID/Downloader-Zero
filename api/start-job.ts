@@ -1,4 +1,4 @@
-import { detectPlatform, extractMedia, resolveTikTokDownload, resolveYouTubeServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2 } from './_utils/scraper.ts';
+import { detectPlatform, extractMedia, resolveTikTokDownload, resolveYouTubeServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, isNeoxrKeyKnownLimited } from './_utils/scraper.ts';
 import { isSafePublicUrl } from '../src/services/security.ts';
 
 function normalizeLoaderFormat(raw: string | undefined): string {
@@ -79,13 +79,13 @@ export default async function handler(req: any, res: any) {
       }
     }
 
-    // 1b. Instagram on-demand resolution
+    // 1b. Instagram on-demand resolution (flexible S1 <-> S2 failover)
     if (platform === 'instagram' || detectPlatform(url) === 'instagram') {
       try {
         const igType = (type === 'audio' || type === 'photos' || type === 'video')
           ? type
           : (format === 'mp3' ? 'audio' : 'video');
-        if (serverMode === 'server1') {
+        const tryIgS1 = async () => {
           const igMeta = await extractMedia(url, apiKey, 'server1');
           const picked =
             igMeta.formats.find((f) => f.type === igType && f.url) ||
@@ -94,30 +94,51 @@ export default async function handler(req: any, res: any) {
           if (!picked?.url) {
             throw new Error('Server 1 tidak menghasilkan stream Instagram.');
           }
-          res.json({
+          return {
             success: true,
             id: null,
             downloadUrl: picked.url,
             dashAudioUrl: picked.dashAudioUrl,
             format: resolution || format || picked.resolution || '1080p',
             text: `Siap diunduh (${picked.quality || 'Kualitas Pilihan'})!`
-          });
-          return;
+          };
+        };
+        const tryIgS2 = async () => {
+          const resolved = await resolveInstagramServer2(
+            url,
+            resolution || format || '1080p',
+            igType
+          );
+          return {
+            success: true,
+            id: null,
+            downloadUrl: resolved.downloadUrl,
+            dashAudioUrl: resolved.dashAudioUrl,
+            format: resolution || format || '1080p',
+            text: `Siap diunduh (${resolved.quality || 'Kualitas Pilihan'})!`
+          };
+        };
+
+        if (serverMode === 'server1') {
+          try {
+            res.json(await tryIgS1());
+            return;
+          } catch {
+            res.json(await tryIgS2());
+            return;
+          }
         }
-        const resolved = await resolveInstagramServer2(
-          url,
-          resolution || format || '1080p',
-          igType
-        );
-        res.json({
-          success: true,
-          id: null,
-          downloadUrl: resolved.downloadUrl,
-          dashAudioUrl: resolved.dashAudioUrl,
-          format: resolution || format || '1080p',
-          text: `Siap diunduh (${resolved.quality || 'Kualitas Pilihan'})!`
-        });
-        return;
+        try {
+          res.json(await tryIgS2());
+          return;
+        } catch (s2Err) {
+          try {
+            res.json(await tryIgS1());
+            return;
+          } catch {
+            throw s2Err;
+          }
+        }
       } catch (igErr: any) {
         console.error('[api/start-job] Instagram resolution error:', igErr.message);
         res.status(502).json({
@@ -128,26 +149,64 @@ export default async function handler(req: any, res: any) {
       }
     }
 
-    // 1c. Pinterest Server 2 on-demand resolution
-    if ((platform === 'pinterest' || detectPlatform(url) === 'pinterest') && (serverMode !== 'server1' || String(formatId || '').startsWith('pin-s2-'))) {
+    // 1c. Pinterest on-demand resolution (all serverModes + flexible S1 <-> S2 failover)
+    if (platform === 'pinterest' || detectPlatform(url) === 'pinterest') {
       try {
         const pinType = (type === 'audio' || type === 'photos' || type === 'video')
           ? type
           : (format === 'mp3' ? 'audio' : 'video');
-        const resolved = await resolvePinterestServer2(
-          url,
-          resolution || format || '720p',
-          pinType
-        );
-        res.json({
-          success: true,
-          id: null,
-          downloadUrl: resolved.downloadUrl,
-          dashAudioUrl: resolved.dashAudioUrl,
-          format: resolved.resolution || resolution || format || '720p',
-          text: `Siap diunduh (${resolved.quality || 'Kualitas Pilihan'})!`
-        });
-        return;
+        const tryPinS2 = async () => {
+          const resolved = await resolvePinterestServer2(
+            url,
+            resolution || format || '720p',
+            pinType
+          );
+          return {
+            success: true,
+            id: null,
+            downloadUrl: resolved.downloadUrl,
+            dashAudioUrl: resolved.dashAudioUrl,
+            format: resolved.resolution || resolution || format || '720p',
+            text: `Siap diunduh (${resolved.quality || 'Kualitas Pilihan'})!`
+          };
+        };
+        const tryPinS1 = async () => {
+          const pinMeta = await extractMedia(url, apiKey, 'server1');
+          const picked =
+            pinMeta.formats.find((f) => f.type === pinType && f.url) ||
+            pinMeta.formats.find((f) => f.url) ||
+            pinMeta.formats[0];
+          if (!picked?.url) throw new Error('Server 1 tidak menghasilkan stream Pinterest.');
+          return {
+            success: true,
+            id: null,
+            downloadUrl: picked.url,
+            dashAudioUrl: picked.dashAudioUrl,
+            format: picked.resolution || resolution || format || '720p',
+            text: `Siap diunduh (${picked.quality || 'Kualitas Pilihan'})!`
+          };
+        };
+
+        if (serverMode === 'server1' && !String(formatId || '').startsWith('pin-s2-')) {
+          try {
+            res.json(await tryPinS1());
+            return;
+          } catch {
+            res.json(await tryPinS2());
+            return;
+          }
+        }
+        try {
+          res.json(await tryPinS2());
+          return;
+        } catch (s2Err) {
+          try {
+            res.json(await tryPinS1());
+            return;
+          } catch {
+            throw s2Err;
+          }
+        }
       } catch (pinErr: any) {
         console.error('[api/start-job] Pinterest resolution error:', pinErr.message);
         res.status(502).json({
@@ -158,31 +217,108 @@ export default async function handler(req: any, res: any) {
       }
     }
 
-    // 1d. Facebook Server 2 on-demand resolution
-    if ((platform === 'facebook' || detectPlatform(url) === 'facebook') && (serverMode !== 'server1' || String(formatId || '').startsWith('fb-s2-'))) {
+    // 1d. Facebook on-demand resolution (all serverModes + flexible S1 <-> S2 failover)
+    if (platform === 'facebook' || detectPlatform(url) === 'facebook') {
       try {
         const fbType = (type === 'audio' || type === 'video')
           ? type
           : (format === 'mp3' ? 'audio' : 'video');
-        const resolved = await resolveFacebookServer2(
-          url,
-          resolution || format || '720p',
-          fbType
-        );
-        res.json({
-          success: true,
-          id: null,
-          downloadUrl: resolved.downloadUrl,
-          dashAudioUrl: resolved.dashAudioUrl,
-          format: resolved.resolution || resolution || format || '720p',
-          text: `Siap diunduh (${resolved.quality || 'Kualitas Pilihan'})!`
-        });
-        return;
+        const tryFbS2 = async () => {
+          const resolved = await resolveFacebookServer2(
+            url,
+            resolution || format || '720p',
+            fbType
+          );
+          return {
+            success: true,
+            id: null,
+            downloadUrl: resolved.downloadUrl,
+            dashAudioUrl: resolved.dashAudioUrl,
+            format: resolved.resolution || resolution || format || '720p',
+            text: `Siap diunduh (${resolved.quality || 'Kualitas Pilihan'})!`
+          };
+        };
+        const tryFbS1 = async () => {
+          const fbMeta = await extractMedia(url, apiKey, 'server1');
+          const picked =
+            fbMeta.formats.find((f) => f.type === fbType && f.url) ||
+            fbMeta.formats.find((f) => f.type === 'video' && f.url) ||
+            fbMeta.formats[0];
+          if (!picked?.url) throw new Error('Server 1 tidak menghasilkan stream Facebook.');
+          return {
+            success: true,
+            id: null,
+            downloadUrl: picked.url,
+            dashAudioUrl: picked.dashAudioUrl,
+            format: picked.resolution || resolution || format || '720p',
+            text: `Siap diunduh (${picked.quality || 'Kualitas Pilihan'})!`
+          };
+        };
+
+        if (serverMode === 'server1' && !String(formatId || '').startsWith('fb-s2-')) {
+          try {
+            res.json(await tryFbS1());
+            return;
+          } catch {
+            res.json(await tryFbS2());
+            return;
+          }
+        }
+        try {
+          res.json(await tryFbS2());
+          return;
+        } catch (s2Err) {
+          try {
+            res.json(await tryFbS1());
+            return;
+          } catch {
+            throw s2Err;
+          }
+        }
       } catch (fbErr: any) {
         console.error('[api/start-job] Facebook resolution error:', fbErr.message);
         res.status(502).json({
           success: false,
           error: fbErr.message || 'Gagal menyiapkan unduhan Facebook.'
+        });
+        return;
+      }
+    }
+
+    // 1e. Twitter / Spotify / TeraBox on-demand resolution (all 8 platforms supported seamlessly)
+    const detectedPlatform = platform || detectPlatform(url);
+    if (detectedPlatform === 'twitter' || detectedPlatform === 'spotify' || detectedPlatform === 'terabox') {
+      try {
+        const meta = await extractMedia(url, apiKey, serverMode);
+        const reqType = (type === 'audio' || type === 'photos' || type === 'video')
+          ? type
+          : (format === 'mp3' ? 'audio' : 'video');
+        const reqRes = String(resolution || format || '').toLowerCase().trim();
+        const picked =
+          (formatId ? meta.formats.find((f) => f.id === formatId && f.url) : undefined) ||
+          (reqRes ? meta.formats.find((f) => f.type === reqType && f.url && (f.resolution || '').toLowerCase().includes(reqRes)) : undefined) ||
+          meta.formats.find((f) => f.type === reqType && f.url) ||
+          meta.formats.find((f) => Boolean(f.url)) ||
+          meta.formats[0];
+
+        const resolvedUrl = picked?.url || (detectedPlatform === 'spotify' ? url : '');
+        if (!resolvedUrl) {
+          throw new Error(`Format ${detectedPlatform} tidak ditemukan.`);
+        }
+        res.json({
+          success: true,
+          id: null,
+          downloadUrl: resolvedUrl,
+          dashAudioUrl: picked?.dashAudioUrl,
+          format: picked?.resolution || resolution || format || (reqType === 'audio' ? '320 kbps' : 'HD'),
+          text: `Siap diunduh (${picked?.quality || detectedPlatform.toUpperCase()})!`
+        });
+        return;
+      } catch (platErr: any) {
+        console.error(`[api/start-job] ${detectedPlatform} resolution error:`, platErr.message);
+        res.status(502).json({
+          success: false,
+          error: platErr.message || `Gagal menyiapkan unduhan ${detectedPlatform}.`
         });
         return;
       }
@@ -283,47 +419,64 @@ export default async function handler(req: any, res: any) {
     };
 
     if (serverMode === 'server1') {
-      const result = await tryServer1();
-      res.json(result);
-      return;
-    }
-
-    if (serverMode === 'server2') {
-      const result = await tryServer2();
-      res.json(result);
-      return;
-    }
-
-    // Auto mode: For high-res (2160 / 4K, 1440 / 2K, 1080 / Full HD) or Server 2 formats (yt-s2-*), prioritize Server 2
-    const isHighRes = normalizedFormat === '2160' || normalizedFormat === '1440' || normalizedFormat === '1080' || String(formatId || '').startsWith('yt-s2-');
-    if (isHighRes) {
       try {
-        const result2 = await tryServer2();
-        res.json(result2);
+        res.json(await tryServer1());
+        return;
+      } catch (err1) {
+        console.warn('[api/start-job] YouTube Server 1 unavailable, failing over flexibly to Server 2:', err1);
+        try {
+          res.json(await tryServer2());
+          return;
+        } catch (err2) {
+          console.warn('[api/start-job] YouTube Server 2 failover failed:', err2);
+        }
+      }
+    } else if (serverMode === 'server2') {
+      try {
+        res.json(await tryServer2());
         return;
       } catch (err2) {
-        console.warn('[api/start-job] High-res Server 2 failed, falling back to Server 1:', err2);
+        console.warn('[api/start-job] YouTube Server 2 unavailable, failing over flexibly to Server 1:', err2);
         try {
-          const result1 = await tryServer1();
-          res.json(result1);
+          res.json(await tryServer1());
           return;
         } catch (err1) {
-          console.warn('[api/start-job] Server 1 also failed:', err1);
+          console.warn('[api/start-job] YouTube Server 1 failover failed:', err1);
         }
       }
     } else {
-      try {
-        const result1 = await tryServer1();
-        res.json(result1);
-        return;
-      } catch (err1) {
-        console.warn('[api/start-job] Server 1 failed, fallback to Server 2:', err1);
+      // Auto mode: Prioritize Server 2 for high-res, Server 2 formats, OR when Server 1 key is known limited
+      const isHighRes =
+        normalizedFormat === '2160' ||
+        normalizedFormat === '1440' ||
+        normalizedFormat === '1080' ||
+        String(formatId || '').startsWith('yt-s2-') ||
+        isNeoxrKeyKnownLimited(apiKey);
+      if (isHighRes) {
         try {
-          const result2 = await tryServer2();
-          res.json(result2);
+          res.json(await tryServer2());
           return;
         } catch (err2) {
-          console.warn('[api/start-job] Server 2 failed:', err2);
+          console.warn('[api/start-job] Server 2 failed, falling back to Server 1:', err2);
+          try {
+            res.json(await tryServer1());
+            return;
+          } catch (err1) {
+            console.warn('[api/start-job] Server 1 also failed:', err1);
+          }
+        }
+      } else {
+        try {
+          res.json(await tryServer1());
+          return;
+        } catch (err1) {
+          console.warn('[api/start-job] Server 1 failed, fallback to Server 2:', err1);
+          try {
+            res.json(await tryServer2());
+            return;
+          } catch (err2) {
+            console.warn('[api/start-job] Server 2 failed:', err2);
+          }
         }
       }
     }

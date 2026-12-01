@@ -8,14 +8,13 @@ import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 
 // Prevent Node Happy Eyeballs from hanging on broken IPv6 routes (e.g. tikcdn.io)
 dns.setDefaultResultOrder?.('ipv4first');
 net.setDefaultAutoSelectFamily?.(false);
 import NodeID3 from 'node-id3';
 import ffmpegStaticPath from 'ffmpeg-static';
-import { extractMedia, detectPlatform, resolveTikTokDownload, resolveYouTubeServer2, resolveSpotifyFullAudioServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, checkNeoxrApiKeyStatus } from './src/services/scraper.ts';
+import { extractMedia, detectPlatform, resolveTikTokDownload, resolveYouTubeServer2, resolveSpotifyFullAudioServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, checkNeoxrApiKeyStatus, isNeoxrKeyKnownLimited } from './src/services/scraper.ts';
 import { getTikTokCdnCookieForUrl } from './src/services/server2/tiktok-s2.ts';
 import { detectSongFromAudioContent, getCachedSongResult, setCachedSongResult } from './src/services/songEngine.ts';
 import { buildMetadataSongHint } from './src/services/songHints.ts';
@@ -682,7 +681,7 @@ async function startServer() {
             return await runFfmpegWithBin(bin, false);
           } catch (secondErr: any) {
             lastErr = secondErr;
-            break;
+            continue;
           }
         }
       }
@@ -740,7 +739,7 @@ async function startServer() {
         } catch (err: any) {
           lastErr = err;
           if (err?.code === 'ENOENT' || err?.code === 'EACCES') continue;
-          break;
+          continue;
         }
       }
       throw lastErr || new Error('Gagal menggabungkan trek video dan audio MP4.');
@@ -1239,13 +1238,13 @@ async function startServer() {
         }
       }
 
-      // 1b. Instagram on-demand resolution
+      // 1b. Instagram on-demand resolution (flexible S1 <-> S2 failover)
       if (platform === 'instagram' || detectPlatform(url) === 'instagram') {
         try {
           const igType = (type === 'audio' || type === 'photos' || type === 'video')
             ? type
             : (format === 'mp3' ? 'audio' : 'video');
-          if (serverMode === 'server1') {
+          const tryIgS1 = async () => {
             const igMeta = await extractMedia(url, apiKey, 'server1');
             const picked =
               igMeta.formats.find((f) => f.type === igType && f.url) ||
@@ -1254,30 +1253,51 @@ async function startServer() {
             if (!picked?.url) {
               throw new Error('Server 1 tidak menghasilkan stream Instagram.');
             }
-            res.json({
+            return {
               success: true,
               id: null,
               downloadUrl: picked.url,
               dashAudioUrl: picked.dashAudioUrl,
               format: resolution || format || picked.resolution || '1080p',
               text: `Siap diunduh (${picked.quality || 'Kualitas Pilihan'})!`
-            });
-            return;
+            };
+          };
+          const tryIgS2 = async () => {
+            const resolved = await resolveInstagramServer2(
+              url,
+              resolution || format || '1080p',
+              igType
+            );
+            return {
+              success: true,
+              id: null,
+              downloadUrl: resolved.downloadUrl,
+              dashAudioUrl: resolved.dashAudioUrl,
+              format: resolution || format || '1080p',
+              text: `Siap diunduh (${resolved.quality || 'Kualitas Pilihan'})!`
+            };
+          };
+
+          if (serverMode === 'server1') {
+            try {
+              res.json(await tryIgS1());
+              return;
+            } catch {
+              res.json(await tryIgS2());
+              return;
+            }
           }
-          const resolved = await resolveInstagramServer2(
-            url,
-            resolution || format || '1080p',
-            igType
-          );
-          res.json({
-            success: true,
-            id: null,
-            downloadUrl: resolved.downloadUrl,
-            dashAudioUrl: resolved.dashAudioUrl,
-            format: resolution || format || '1080p',
-            text: `Siap diunduh (${resolved.quality || 'Kualitas Pilihan'})!`
-          });
-          return;
+          try {
+            res.json(await tryIgS2());
+            return;
+          } catch (s2Err) {
+            try {
+              res.json(await tryIgS1());
+              return;
+            } catch {
+              throw s2Err;
+            }
+          }
         } catch (igErr: any) {
           console.error('[server] Instagram resolution error:', igErr.message);
           res.status(502).json({
@@ -1288,26 +1308,64 @@ async function startServer() {
         }
       }
 
-      // 1c. Pinterest Server 2 on-demand resolution (video resolution tiers & audio)
-      if ((platform === 'pinterest' || detectPlatform(url) === 'pinterest') && (serverMode !== 'server1' || String(formatId || '').startsWith('pin-s2-'))) {
+      // 1c. Pinterest on-demand resolution (all serverModes + flexible S1 <-> S2 failover)
+      if (platform === 'pinterest' || detectPlatform(url) === 'pinterest') {
         try {
           const pinType = (type === 'audio' || type === 'photos' || type === 'video')
             ? type
             : (format === 'mp3' ? 'audio' : 'video');
-          const resolved = await resolvePinterestServer2(
-            url,
-            resolution || format || '720p',
-            pinType
-          );
-          res.json({
-            success: true,
-            id: null,
-            downloadUrl: resolved.downloadUrl,
-            dashAudioUrl: resolved.dashAudioUrl,
-            format: resolved.resolution || resolution || format || '720p',
-            text: `Siap diunduh (${resolved.quality || 'Kualitas Pilihan'})!`
-          });
-          return;
+          const tryPinS2 = async () => {
+            const resolved = await resolvePinterestServer2(
+              url,
+              resolution || format || '720p',
+              pinType
+            );
+            return {
+              success: true,
+              id: null,
+              downloadUrl: resolved.downloadUrl,
+              dashAudioUrl: resolved.dashAudioUrl,
+              format: resolved.resolution || resolution || format || '720p',
+              text: `Siap diunduh (${resolved.quality || 'Kualitas Pilihan'})!`
+            };
+          };
+          const tryPinS1 = async () => {
+            const pinMeta = await extractMedia(url, apiKey, 'server1');
+            const picked =
+              pinMeta.formats.find((f) => f.type === pinType && f.url) ||
+              pinMeta.formats.find((f) => f.url) ||
+              pinMeta.formats[0];
+            if (!picked?.url) throw new Error('Server 1 tidak menghasilkan stream Pinterest.');
+            return {
+              success: true,
+              id: null,
+              downloadUrl: picked.url,
+              dashAudioUrl: picked.dashAudioUrl,
+              format: picked.resolution || resolution || format || '720p',
+              text: `Siap diunduh (${picked.quality || 'Kualitas Pilihan'})!`
+            };
+          };
+
+          if (serverMode === 'server1' && !String(formatId || '').startsWith('pin-s2-')) {
+            try {
+              res.json(await tryPinS1());
+              return;
+            } catch {
+              res.json(await tryPinS2());
+              return;
+            }
+          }
+          try {
+            res.json(await tryPinS2());
+            return;
+          } catch (s2Err) {
+            try {
+              res.json(await tryPinS1());
+              return;
+            } catch {
+              throw s2Err;
+            }
+          }
         } catch (pinErr: any) {
           console.error('[server] Pinterest resolution error:', pinErr.message);
           res.status(502).json({
@@ -1318,31 +1376,108 @@ async function startServer() {
         }
       }
 
-      // 1d. Facebook Server 2 on-demand resolution (video resolution tiers & audio)
-      if ((platform === 'facebook' || detectPlatform(url) === 'facebook') && (serverMode !== 'server1' || String(formatId || '').startsWith('fb-s2-'))) {
+      // 1d. Facebook on-demand resolution (all serverModes + flexible S1 <-> S2 failover)
+      if (platform === 'facebook' || detectPlatform(url) === 'facebook') {
         try {
           const fbType = (type === 'audio' || type === 'video')
             ? type
             : (format === 'mp3' ? 'audio' : 'video');
-          const resolved = await resolveFacebookServer2(
-            url,
-            resolution || format || '720p',
-            fbType
-          );
-          res.json({
-            success: true,
-            id: null,
-            downloadUrl: resolved.downloadUrl,
-            dashAudioUrl: resolved.dashAudioUrl,
-            format: resolved.resolution || resolution || format || '720p',
-            text: `Siap diunduh (${resolved.quality || 'Kualitas Pilihan'})!`
-          });
-          return;
+          const tryFbS2 = async () => {
+            const resolved = await resolveFacebookServer2(
+              url,
+              resolution || format || '720p',
+              fbType
+            );
+            return {
+              success: true,
+              id: null,
+              downloadUrl: resolved.downloadUrl,
+              dashAudioUrl: resolved.dashAudioUrl,
+              format: resolved.resolution || resolution || format || '720p',
+              text: `Siap diunduh (${resolved.quality || 'Kualitas Pilihan'})!`
+            };
+          };
+          const tryFbS1 = async () => {
+            const fbMeta = await extractMedia(url, apiKey, 'server1');
+            const picked =
+              fbMeta.formats.find((f) => f.type === fbType && f.url) ||
+              fbMeta.formats.find((f) => f.type === 'video' && f.url) ||
+              fbMeta.formats[0];
+            if (!picked?.url) throw new Error('Server 1 tidak menghasilkan stream Facebook.');
+            return {
+              success: true,
+              id: null,
+              downloadUrl: picked.url,
+              dashAudioUrl: picked.dashAudioUrl,
+              format: picked.resolution || resolution || format || '720p',
+              text: `Siap diunduh (${picked.quality || 'Kualitas Pilihan'})!`
+            };
+          };
+
+          if (serverMode === 'server1' && !String(formatId || '').startsWith('fb-s2-')) {
+            try {
+              res.json(await tryFbS1());
+              return;
+            } catch {
+              res.json(await tryFbS2());
+              return;
+            }
+          }
+          try {
+            res.json(await tryFbS2());
+            return;
+          } catch (s2Err) {
+            try {
+              res.json(await tryFbS1());
+              return;
+            } catch {
+              throw s2Err;
+            }
+          }
         } catch (fbErr: any) {
           console.error('[server] Facebook resolution error:', fbErr.message);
           res.status(502).json({
             success: false,
             error: fbErr.message || 'Gagal menyiapkan unduhan Facebook.'
+          });
+          return;
+        }
+      }
+
+      // 1e. Twitter / Spotify / TeraBox on-demand resolution (so all 8 platforms work seamlessly in both Preview & Instant modes)
+      const detectedPlatform = (platform || detectPlatform(url)) as PlatformType;
+      if (detectedPlatform === 'twitter' || detectedPlatform === 'spotify' || detectedPlatform === 'terabox') {
+        try {
+          const meta = await extractMedia(url, apiKey, serverMode);
+          const reqType = (type === 'audio' || type === 'photos' || type === 'video')
+            ? type
+            : (format === 'mp3' ? 'audio' : 'video');
+          const reqRes = String(resolution || format || '').toLowerCase().trim();
+          const picked =
+            (formatId ? meta.formats.find((f) => f.id === formatId && f.url) : undefined) ||
+            (reqRes ? meta.formats.find((f) => f.type === reqType && f.url && (f.resolution || '').toLowerCase().includes(reqRes)) : undefined) ||
+            meta.formats.find((f) => f.type === reqType && f.url) ||
+            meta.formats.find((f) => Boolean(f.url)) ||
+            meta.formats[0];
+
+          const resolvedUrl = picked?.url || (detectedPlatform === 'spotify' ? url : '');
+          if (!resolvedUrl) {
+            throw new Error(`Format ${detectedPlatform} tidak ditemukan.`);
+          }
+          res.json({
+            success: true,
+            id: null,
+            downloadUrl: resolvedUrl,
+            dashAudioUrl: picked?.dashAudioUrl,
+            format: picked?.resolution || resolution || format || (reqType === 'audio' ? '320 kbps' : 'HD'),
+            text: `Siap diunduh (${picked?.quality || detectedPlatform.toUpperCase()})!`
+          });
+          return;
+        } catch (platErr: any) {
+          console.error(`[server] ${detectedPlatform} resolution error:`, platErr.message);
+          res.status(502).json({
+            success: false,
+            error: platErr.message || `Gagal menyiapkan unduhan ${detectedPlatform}.`
           });
           return;
         }
@@ -1443,49 +1578,65 @@ async function startServer() {
       };
 
       if (serverMode === 'server1') {
-        const result = await tryServer1();
-        res.json(result);
-        return;
-      }
-
-      if (serverMode === 'server2') {
-        const result = await tryServer2();
-        res.json(result);
-        return;
-      }
-
-      // Auto Mode:
-      // For high resolutions (2160 / 4K, 1440 / 2K, 1080 / Full HD) or formats extracted via Server 2 (yt-s2-*), prioritize Server 2
-      const isHighRes = normalizedFormat === '2160' || normalizedFormat === '1440' || normalizedFormat === '1080' || String(formatId || '').startsWith('yt-s2-');
-      if (isHighRes) {
         try {
-          const result2 = await tryServer2();
-          res.json(result2);
+          res.json(await tryServer1());
+          return;
+        } catch (err1) {
+          console.warn('[server] YouTube Server 1 unavailable, failing over flexibly to Server 2:', err1);
+          try {
+            res.json(await tryServer2());
+            return;
+          } catch (err2) {
+            console.warn('[server] YouTube Server 2 failover failed:', err2);
+          }
+        }
+      } else if (serverMode === 'server2') {
+        try {
+          res.json(await tryServer2());
           return;
         } catch (err2) {
-          console.warn('[server] High-res Server 2 start-job failed, falling back to Server 1:', err2);
+          console.warn('[server] YouTube Server 2 unavailable, failing over flexibly to Server 1:', err2);
           try {
-            const result1 = await tryServer1();
-            res.json(result1);
+            res.json(await tryServer1());
             return;
           } catch (err1) {
-            console.warn('[server] Server 1 start-job also failed:', err1);
+            console.warn('[server] YouTube Server 1 failover failed:', err1);
           }
         }
       } else {
-        // Standard quality (720p, 480p, 360p, mp3): Try Server 1 first
-        try {
-          const result1 = await tryServer1();
-          res.json(result1);
-          return;
-        } catch (err1) {
-          console.warn('[server] Server 1 start-job failed, falling back to Server 2:', err1);
+        // Auto Mode:
+        // Prioritize Server 2 for high-res, Server 2 formats, OR when Server 1 default key is already known exhausted
+        const isHighRes =
+          normalizedFormat === '2160' ||
+          normalizedFormat === '1440' ||
+          normalizedFormat === '1080' ||
+          String(formatId || '').startsWith('yt-s2-') ||
+          isNeoxrKeyKnownLimited(apiKey);
+        if (isHighRes) {
           try {
-            const result2 = await tryServer2();
-            res.json(result2);
+            res.json(await tryServer2());
             return;
           } catch (err2) {
-            console.warn('[server] Server 2 start-job failed:', err2);
+            console.warn('[server] Server 2 start-job failed, falling back to Server 1:', err2);
+            try {
+              res.json(await tryServer1());
+              return;
+            } catch (err1) {
+              console.warn('[server] Server 1 start-job also failed:', err1);
+            }
+          }
+        } else {
+          try {
+            res.json(await tryServer1());
+            return;
+          } catch (err1) {
+            console.warn('[server] Server 1 start-job failed, falling back to Server 2:', err1);
+            try {
+              res.json(await tryServer2());
+              return;
+            } catch (err2) {
+              console.warn('[server] Server 2 start-job also failed:', err2);
+            }
           }
         }
       }
@@ -1867,7 +2018,7 @@ async function startServer() {
         ) {
           let resolvedOk = false;
 
-          if (reqServerMode !== 'server2') {
+          if (reqServerMode !== 'server2' && !(reqServerMode === 'auto' && isNeoxrKeyKnownLimited(neoxrKey))) {
             try {
               const neoRes = await fetch(
                 `https://api.neoxr.eu/api/spotify?url=${encodeURIComponent(directAudioUrl)}&apikey=${encodeURIComponent(neoxrKey)}`,
@@ -1896,13 +2047,40 @@ async function startServer() {
             }
           }
 
-          if (!resolvedOk && reqServerMode !== 'server1') {
+          if (!resolvedOk) {
             try {
               await resolveViaServer2Spotify(directAudioUrl);
               resolvedOk = true;
             } catch (s2Err: any) {
               console.warn('[Spotify Download] Server 2 resolve error:', s2Err?.message || s2Err);
             }
+          }
+
+          if (!resolvedOk && reqServerMode === 'server2') {
+            try {
+              const neoRes = await fetch(
+                `https://api.neoxr.eu/api/spotify?url=${encodeURIComponent(directAudioUrl)}&apikey=${encodeURIComponent(neoxrKey)}`,
+                {
+                  headers: { 'User-Agent': 'Mozilla/5.0' },
+                  signal: AbortSignal.timeout(12000)
+                }
+              );
+              if (neoRes.ok) {
+                const neoJson = await neoRes.json();
+                const fullSongUrl = neoJson.data?.url || neoJson.data?.download || neoJson.data?.link;
+                if (
+                  fullSongUrl &&
+                  typeof fullSongUrl === 'string' &&
+                  fullSongUrl.startsWith('http') &&
+                  !fullSongUrl.includes('mp3-preview') &&
+                  !fullSongUrl.includes('mzstatic.com')
+                ) {
+                  directAudioUrl = fullSongUrl;
+                  resolvedOk = true;
+                  resolvedViaServer1 = true;
+                }
+              }
+            } catch {}
           }
 
           if (!resolvedOk || directAudioUrl.includes('spotify.com') || directAudioUrl.includes('spotify.link')) {
@@ -1969,7 +2147,7 @@ async function startServer() {
         };
 
         let fetchedAudio = await fetchAudioBufferFromUrl(directAudioUrl);
-        if (!fetchedAudio.ok && reqServerMode !== 'server1' && (resolvedViaServer1 || (sourceUrl && sourceUrl.includes('spotify')) || targetUrl.includes('spotify'))) {
+        if (!fetchedAudio.ok && (resolvedViaServer1 || (sourceUrl && sourceUrl.includes('spotify')) || targetUrl.includes('spotify'))) {
           try {
             const fallbackSource = (sourceUrl && sourceUrl.includes('spotify')) ? sourceUrl : targetUrl;
             await resolveViaServer2Spotify(fallbackSource);
@@ -1978,7 +2156,7 @@ async function startServer() {
             console.warn('[Spotify Download] Fallback Server 2 after CDN failure:', fallbackErr?.message || fallbackErr);
           }
         }
-        if (!fetchedAudio.ok && reqServerMode !== 'server2' && !resolvedViaServer1) {
+        if (!fetchedAudio.ok && !resolvedViaServer1) {
           const spSource = (sourceUrl && sourceUrl.includes('spotify')) ? sourceUrl : targetUrl;
           if (spSource.includes('spotify.com') || spSource.includes('spotify.link')) {
             try {
@@ -2325,7 +2503,7 @@ async function startServer() {
             }
           }
 
-          if (detected === 'youtube' && reServer !== 'server1') {
+          if (detected === 'youtube') {
             tasks.push((async () => {
               try {
                 const resolvedYt = await resolveYouTubeServer2(
@@ -2340,7 +2518,7 @@ async function startServer() {
             })());
           }
 
-          if (detected === 'facebook' && reServer !== 'server1') {
+          if (detected === 'facebook') {
             tasks.push((async () => {
               try {
                 const resolvedFb = await resolveFacebookServer2(
@@ -2353,7 +2531,7 @@ async function startServer() {
             })());
           }
 
-          if (detected === 'instagram' && reServer !== 'server1') {
+          if (detected === 'instagram') {
             tasks.push((async () => {
               try {
                 const resolvedIg = await resolveInstagramServer2(
@@ -2366,7 +2544,7 @@ async function startServer() {
             })());
           }
 
-          if (detected === 'pinterest' && reServer !== 'server1') {
+          if (detected === 'pinterest') {
             tasks.push((async () => {
               try {
                 const resolvedPin = await resolvePinterestServer2(
@@ -2380,30 +2558,29 @@ async function startServer() {
           }
 
           const hasDirectS2Resolver =
-            reServer !== 'server1' &&
-            (detected === 'tiktok' || detected === 'youtube' || detected === 'facebook' || detected === 'instagram' || detected === 'pinterest');
+            detected === 'tiktok' || detected === 'youtube' || detected === 'facebook' || detected === 'instagram' || detected === 'pinterest';
 
-          if (reServer === 'auto' || (!hasDirectS2Resolver && reServer === 'server2') || reServer === 'server1') {
-            const extractModes: Array<'server1' | 'server2'> =
-              reServer === 'auto'
-                ? (hasDirectS2Resolver ? ['server1'] : ['server2', 'server1'])
-                : [reServer];
-            for (const mode of extractModes) {
-              tasks.push((async () => {
-                try {
-                  const freshMedia = await extractMedia(sourceUrl, reKey, mode);
-                  pushFormatsFromMedia(freshMedia?.formats);
-                } catch {}
-              })());
-            }
+          const extractModes: Array<'server1' | 'server2'> =
+            reServer === 'server1'
+              ? (hasDirectS2Resolver ? ['server1'] : ['server1', 'server2'])
+              : hasDirectS2Resolver
+                ? (isNeoxrKeyKnownLimited(reKey) ? [] : ['server1'])
+                : ['server2', 'server1'];
+          for (const mode of extractModes) {
+            tasks.push((async () => {
+              try {
+                const freshMedia = await extractMedia(sourceUrl, reKey, mode, { forceRefresh: true });
+                pushFormatsFromMedia(freshMedia?.formats);
+              } catch {}
+            })());
           }
 
           await Promise.allSettled(tasks);
 
-          // If specific-res Server 2 resolver produced 0 distinct candidates (e.g. photo post or alternate variants), sweep Server 2 extractMedia
-          if (results.length === 0 && reServer !== 'server1' && detected !== 'youtube' && detected !== 'tiktok') {
+          // Flexible sweep across full auto extractor if direct candidate recovery returned 0 new URLs
+          if (results.length === 0) {
             try {
-              const freshMedia = await extractMedia(sourceUrl, reKey, 'server2');
+              const freshMedia = await extractMedia(sourceUrl, reKey, 'auto', { forceRefresh: true });
               pushFormatsFromMedia(freshMedia?.formats);
             } catch {}
           }
@@ -2861,6 +3038,227 @@ async function startServer() {
 
       const rawContentType = response.headers.get('content-type') || '';
 
+      // Handle HLS (.m3u8) playlists (e.g. native keyless TeraBox video streams) by fetching TS segments & remuxing to seekable MP4/MP3
+      const firstChunkText = Buffer.from(firstChunk.subarray(0, 64)).toString('utf8').replace(/^\uFEFF/, '').trim();
+      const isHlsPlaylist =
+        firstChunkText.startsWith('#EXTM3U') ||
+        rawContentType.toLowerCase().includes('mpegurl');
+
+      if (isHlsPlaylist) {
+        const hlsCacheKey = `hls::${targetUrl}::${wantsMp3Output ? `mp3-${resolvedTargetBitrate}` : 'mp4'}`;
+        if (!wantsMp3Output) {
+          const cachedHlsMp4 = dashMuxCache.get(hlsCacheKey)?.buffer;
+          if (cachedHlsMp4) {
+            try { await reader.cancel(); } catch {}
+            sendMp4BufferResponse(cachedHlsMp4, null);
+            return;
+          }
+        } else {
+          const cachedHlsMp3 = mp3TranscodeCache.get(hlsCacheKey)?.buffer;
+          if (cachedHlsMp3) {
+            try { await reader.cancel(); } catch {}
+            sendMp3BufferResponse(cachedHlsMp3);
+            return;
+          }
+        }
+
+        const playlistChunks: Buffer[] = [Buffer.from(firstChunk)];
+        let playlistBytes = firstChunk.length;
+        while (playlistBytes < 2 * 1024 * 1024) {
+          const { done, value } = await reader.read();
+          if (done || clientAborted) break;
+          if (value && value.length > 0) {
+            playlistChunks.push(Buffer.from(value));
+            playlistBytes += value.length;
+          }
+        }
+        if (clientAborted) {
+          try { await reader.cancel(); } catch {}
+          return;
+        }
+
+        let m3u8Text = Buffer.concat(playlistChunks).toString('utf8');
+        let playlistBaseUrl = response.url || targetUrl;
+        const m3u8FetchHeaders: Record<string, string> = {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          ...(getPlatformRefererForUrl(playlistBaseUrl, platform)
+            ? { Referer: getPlatformRefererForUrl(playlistBaseUrl, platform) }
+            : {})
+        };
+
+        const extractMediaSegmentUrls = (manifest: string, base: string): string[] => {
+          const out: string[] = [];
+          for (const rawLine of manifest.split(/\r?\n/)) {
+            const line = rawLine.trim();
+            if (!line || line.startsWith('#')) continue;
+            try {
+              const abs = new URL(line, base).toString();
+              if (/^https?:\/\//i.test(abs) && isSafePublicUrl(abs).safe) {
+                out.push(abs);
+              }
+            } catch {}
+          }
+          return out;
+        };
+
+        // If Master Playlist (#EXT-X-STREAM-INF), resolve first variant playlist once
+        if (m3u8Text.includes('#EXT-X-STREAM-INF')) {
+          const variantUrls = extractMediaSegmentUrls(m3u8Text, playlistBaseUrl);
+          if (variantUrls.length > 0) {
+            try {
+              const varRes = await fetchWithHeaderTimeout(variantUrls[0], m3u8FetchHeaders, 9000);
+              if (varRes.ok) {
+                const varTxt = await varRes.text();
+                if (varTxt.includes('#EXTM3U')) {
+                  m3u8Text = varTxt;
+                  playlistBaseUrl = varRes.url || variantUrls[0];
+                }
+              }
+            } catch {}
+          }
+        }
+
+        const segUrls = extractMediaSegmentUrls(m3u8Text, playlistBaseUrl);
+        if (segUrls.length === 0) {
+          res.status(502).json({ success: false, error: 'Gagal memproses daftar segmen stream HLS.' });
+          return;
+        }
+
+        const segBuffers: Buffer[] = new Array(segUrls.length);
+        let totalHlsBytes = 0;
+        let nextSegIdx = 0;
+        const concurrency = Math.min(4, segUrls.length);
+        let segFetchFailed = false;
+
+        await Promise.all(
+          Array.from({ length: concurrency }, async () => {
+            while (true) {
+              if (clientAborted || segFetchFailed) break;
+              const idx = nextSegIdx++;
+              if (idx >= segUrls.length) break;
+              const segRes = await fetchWithHeaderTimeout(segUrls[idx], m3u8FetchHeaders, 20000);
+              if (!segRes.ok) {
+                segFetchFailed = true;
+                throw new Error(`Segment ${idx} HTTP ${segRes.status}`);
+              }
+              const sBuf = Buffer.from(await segRes.arrayBuffer());
+              totalHlsBytes += sBuf.length;
+              if (totalHlsBytes > MAX_VIDEO_NORMALIZE_BYTES) {
+                segFetchFailed = true;
+                throw Object.assign(new Error('Ukuran stream video melebihi batas server.'), { statusCode: 413 });
+              }
+              segBuffers[idx] = sBuf;
+            }
+          })
+        ).catch((segErr: any) => {
+          segFetchFailed = true;
+          console.warn('[proxy-download] HLS segment fetch error:', segErr?.message || segErr);
+        });
+
+        if (clientAborted) return;
+        if (segFetchFailed || segBuffers.some((b) => !b || b.length === 0)) {
+          res.status(502).json({ success: false, error: 'Gagal mengunduh segmen video dari tautan sumber.' });
+          return;
+        }
+
+        const rawTsBuffer = Buffer.concat(segBuffers);
+
+        // Remux MPEG-TS -> universal seekable MP4
+        const remuxTsToMp4 = async (tsBuf: Buffer): Promise<Buffer> => {
+          const uid = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          const tmpIn = path.join(os.tmpdir(), `dz_hls_in_${uid}.ts`);
+          const tmpOut = path.join(os.tmpdir(), `dz_hls_out_${uid}.mp4`);
+          const bins = getFfmpegCandidates();
+          try {
+            fs.writeFileSync(tmpIn, tsBuf);
+            const runMux = (bin: string, reencode: boolean) =>
+              new Promise<Buffer>((resolve, reject) => {
+                const args = reencode
+                  ? ['-y', '-i', tmpIn, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-f', 'mp4', tmpOut]
+                  : ['-y', '-i', tmpIn, '-c', 'copy', '-bsf:a', 'aac_adtstoasc', '-movflags', '+faststart', '-f', 'mp4', tmpOut];
+                const ff = spawn(bin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+                let errTxt = '';
+                ff.stderr.on('data', (c: Buffer) => { if (errTxt.length < 1000) errTxt += c.toString('utf8'); });
+                ff.on('error', reject);
+                ff.on('close', (code) => {
+                  if (code === 0 && fs.existsSync(tmpOut)) {
+                    const out = fs.readFileSync(tmpOut);
+                    if (out.length > 0) { resolve(out); return; }
+                  }
+                  reject(new Error(`ffmpeg hls exit ${code}: ${errTxt.slice(-240)}`));
+                });
+              });
+
+            let lastMuxErr: any = null;
+            for (const bin of bins) {
+              try {
+                return await runMux(bin, false);
+              } catch (copyErr: any) {
+                if (copyErr?.code === 'ENOENT' || copyErr?.code === 'EACCES') { lastMuxErr = copyErr; continue; }
+                try {
+                  return await runMux(bin, true);
+                } catch (reErr) {
+                  lastMuxErr = reErr;
+                }
+              }
+            }
+            throw lastMuxErr || new Error('Gagal menggabungkan stream HLS ke MP4.');
+          } finally {
+            try { if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn); } catch {}
+            try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch {}
+          }
+        };
+
+        if (wantsMp3Output) {
+          try {
+            let hlsMp3: Buffer;
+            try {
+              hlsMp3 = await ensureMp3TargetBitrate(rawTsBuffer, resolvedTargetBitrate);
+            } catch {
+              const tmpMp4 = await remuxTsToMp4(rawTsBuffer);
+              hlsMp3 = await ensureMp3TargetBitrate(tmpMp4, resolvedTargetBitrate);
+            }
+            const metaTitle = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+            const metaArtist = typeof req.query.artist === 'string' ? req.query.artist.trim() : '';
+            if (metaTitle || metaArtist) {
+              try {
+                const tagged = NodeID3.write(
+                  {
+                    title: metaTitle || 'Audio DownloaderZero',
+                    artist: metaArtist || (platform ? platform.toUpperCase() : 'DownloaderZero')
+                  },
+                  hlsMp3
+                );
+                if (tagged && tagged.length > 0) hlsMp3 = tagged;
+              } catch {}
+            }
+            storeBoundedCache(mp3TranscodeCache, hlsCacheKey, hlsMp3, 90000, 6);
+            sendMp3BufferResponse(hlsMp3);
+            return;
+          } catch (hlsMp3Err: any) {
+            res.status(422).json({
+              success: false,
+              error: hlsMp3Err?.message || 'Gagal mengekstrak audio MP3 dari stream HLS.'
+            });
+            return;
+          }
+        }
+
+        try {
+          const hlsMp4 = await remuxTsToMp4(rawTsBuffer);
+          storeBoundedCache(dashMuxCache, hlsCacheKey, hlsMp4, 180000, 6);
+          sendMp4BufferResponse(hlsMp4, null);
+          return;
+        } catch (hlsErr: any) {
+          console.warn('[proxy-download] HLS remux error:', hlsErr?.message || hlsErr);
+          res.status(502).json({
+            success: false,
+            error: hlsErr?.message || 'Gagal mengonversi stream video ke MP4.'
+          });
+          return;
+        }
+      }
+
       // Transcode to genuine MP3 CBR at requested bitrate whenever downloading .mp3 OR upstream is not yet MP3
       const isUpstreamMp3 =
         rawContentType.includes('audio/mpeg') || rawContentType.includes('audio/mp3');
@@ -3005,14 +3403,18 @@ async function startServer() {
         }
       }
 
-      // Determine proper MIME type instead of generic octet-stream
+      // Determine proper MIME type instead of generic octet-stream (prefer upstream image/* when filename had default .mp4)
       let mimeType = 'application/octet-stream';
-      if (sanitizedFilename.endsWith('.mp4')) mimeType = 'video/mp4';
-      else if (sanitizedFilename.endsWith('.mp3')) mimeType = 'audio/mpeg';
-      else if (sanitizedFilename.endsWith('.jpg') || sanitizedFilename.endsWith('.jpeg')) mimeType = 'image/jpeg';
+      const hasExplicitImageType = req.query.type === 'photos' || rawContentType.startsWith('image/');
+      if (rawContentType.startsWith('image/') && !/\.(jpg|jpeg|png|webp|gif)$/i.test(sanitizedFilename)) {
+        mimeType = rawContentType.split(';')[0].trim();
+      } else if (sanitizedFilename.endsWith('.jpg') || sanitizedFilename.endsWith('.jpeg')) mimeType = 'image/jpeg';
       else if (sanitizedFilename.endsWith('.png')) mimeType = 'image/png';
+      else if (sanitizedFilename.endsWith('.webp')) mimeType = 'image/webp';
+      else if (sanitizedFilename.endsWith('.mp3')) mimeType = 'audio/mpeg';
       else if (sanitizedFilename.endsWith('.zip')) mimeType = 'application/zip';
-      else if (rawContentType && !rawContentType.includes('text/')) mimeType = rawContentType;
+      else if (sanitizedFilename.endsWith('.mp4') && !hasExplicitImageType) mimeType = 'video/mp4';
+      else if (rawContentType && !rawContentType.includes('text/')) mimeType = rawContentType.split(';')[0].trim();
 
       // Support Range byte-skipping if upstream ignored Range (returned 200) on a non-zero seek request
       let skipBytesRemaining = 0;
@@ -3146,6 +3548,7 @@ async function startServer() {
 
   // 5. Mount Vite in dev, or serve dist in production
   if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       configFile: path.resolve(__dirname, 'vite.config.ts'),
       server: {

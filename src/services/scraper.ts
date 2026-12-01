@@ -228,6 +228,37 @@ const DEFAULT_NEOXR_KEY = 'j3i3mg';
 
 const neoxrStatusCache = new Map<string, { isLimited: boolean; hasCustomKey: boolean; checkedAt: number }>();
 
+const NEOXR_STATUS_TTL_MS = 120_000;
+
+function resolveActiveNeoxrKey(customApiKey?: string): { activeKey: string; hasCustomKey: boolean } {
+  const envKey = ((typeof process !== 'undefined' && process.env ? process.env.NEOXR_API_KEY : undefined) || DEFAULT_NEOXR_KEY)
+    .trim()
+    .replace(/^["']|["']$/g, '');
+  const cleanedCustom = typeof customApiKey === 'string' ? customApiKey.trim().replace(/^["']|["']$/g, '') : '';
+  return {
+    activeKey: cleanedCustom || envKey || DEFAULT_NEOXR_KEY,
+    hasCustomKey: Boolean(cleanedCustom)
+  };
+}
+
+function markNeoxrKeyLimited(customApiKey?: string, isLimited = true): void {
+  const { activeKey, hasCustomKey } = resolveActiveNeoxrKey(customApiKey);
+  neoxrStatusCache.set(activeKey, { isLimited, hasCustomKey, checkedAt: Date.now() });
+}
+
+function isQuotaOrKeyMessage(msg?: string): boolean {
+  if (!msg) return false;
+  return /apikey|api\s*key|limit|quota|habis|expired|invalid|unauthorized|forbidden/i.test(msg);
+}
+
+export function isNeoxrKeyKnownLimited(customApiKey?: string): boolean {
+  const { activeKey } = resolveActiveNeoxrKey(customApiKey);
+  const cached = neoxrStatusCache.get(activeKey);
+  if (!cached) return false;
+  if (Date.now() - cached.checkedAt >= NEOXR_STATUS_TTL_MS) return false;
+  return cached.isLimited;
+}
+
 /**
  * Checks whether the active Neoxr API key for Server 1 is out of limit/expired.
  * Never returns the server key or date/day counts to the client.
@@ -236,15 +267,10 @@ export async function checkNeoxrApiKeyStatus(
   customApiKey?: string,
   force = false
 ): Promise<{ success: boolean; isLimited: boolean; hasCustomKey: boolean; checkedAt: number }> {
-  const envKey = ((typeof process !== 'undefined' && process.env ? process.env.NEOXR_API_KEY : undefined) || DEFAULT_NEOXR_KEY)
-    .trim()
-    .replace(/^["']|["']$/g, '');
-  const cleanedCustom = typeof customApiKey === 'string' ? customApiKey.trim().replace(/^["']|["']$/g, '') : '';
-  const activeKey = cleanedCustom || envKey;
-  const hasCustomKey = Boolean(cleanedCustom);
+  const { activeKey, hasCustomKey } = resolveActiveNeoxrKey(customApiKey);
 
   const cached = neoxrStatusCache.get(activeKey);
-  if (!force && cached && Date.now() - cached.checkedAt < 30_000) {
+  if (!force && cached && Date.now() - cached.checkedAt < NEOXR_STATUS_TTL_MS) {
     return { success: true, ...cached };
   }
 
@@ -275,10 +301,20 @@ export async function checkNeoxrApiKeyStatus(
 // ----------------- TIKTOK SCRAPER (Delegated to dedicated modular server2/tiktok-s2.ts) -----------------
 async function scrapeTikTok(url: string, apiKey?: string, serverMode: ServerMode = 'auto'): Promise<MediaMetadata> {
   if (serverMode === 'server2') {
-    return await scrapeTikTokServer2(url);
+    try {
+      return await scrapeTikTokServer2(url);
+    } catch (s2Err) {
+      console.warn('[TikTok] Server 2 unavailable, failing over flexibly to Server 1:', s2Err);
+      return await scrapeNeoxr(url, 'tiktok', apiKey);
+    }
   }
   if (serverMode === 'server1') {
-    return await scrapeNeoxr(url, 'tiktok', apiKey);
+    try {
+      return await scrapeNeoxr(url, 'tiktok', apiKey);
+    } catch (s1Err) {
+      console.warn('[TikTok] Server 1 unavailable, failing over flexibly to Server 2:', s1Err);
+      return await scrapeTikTokServer2(url);
+    }
   }
   // Auto mode: preview engine uses shared cache & multi-tier fallback (TikWM -> TikTok Web HTML -> Official Feed -> SSSTik)
   try {
@@ -289,7 +325,7 @@ async function scrapeTikTok(url: string, apiKey?: string, serverMode: ServerMode
       return await scrapeNeoxr(url, 'tiktok', apiKey);
     } catch (neoErr: any) {
       const neoMsg = String(neoErr?.message || '');
-      if (/limit|apikey|not found/i.test(neoMsg) && previewErr instanceof Error) {
+      if (isQuotaOrKeyMessage(neoMsg) && previewErr instanceof Error) {
         throw previewErr;
       }
       throw neoErr;
@@ -306,10 +342,15 @@ async function scrapeFacebookServer1(target: string, apiKey?: string): Promise<M
     headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
     signal: AbortSignal.timeout(8000)
   });
-  if (!neoRes.ok) throw new Error(`Server 1 Facebook HTTP ${neoRes.status}`);
+  if (!neoRes.ok) {
+    if (neoRes.status === 401 || neoRes.status === 403) markNeoxrKeyLimited(apiKey, true);
+    throw new Error(`Server 1 Facebook HTTP ${neoRes.status}`);
+  }
   const neoJson = await neoRes.json();
   if (!neoJson || !neoJson.status || !Array.isArray(neoJson.data) || neoJson.data.length === 0) {
-    throw new Error('Server 1 tidak dapat menemukan media Facebook.');
+    const msg = String(neoJson?.msg || neoJson?.message || '');
+    if (isQuotaOrKeyMessage(msg)) markNeoxrKeyLimited(apiKey, true);
+    throw new Error(msg || 'Server 1 tidak dapat menemukan media Facebook.');
   }
   neoJson.data.forEach((item: any, idx: number) => {
     const itemUrl = item.url || item.link || item.download;
@@ -358,23 +399,33 @@ async function scrapeFacebookServer1(target: string, apiKey?: string): Promise<M
 
 async function scrapeFacebook(url: string, apiKey?: string, serverMode: ServerMode = 'auto'): Promise<MediaMetadata> {
   const target = await resolveRedirectUrl(url);
-  if (serverMode === 'server1') {
-    return await scrapeFacebookServer1(target, apiKey);
-  }
-  if (serverMode === 'server2') {
-    return await scrapeFacebookServer2(target);
+  const keyLimited = isNeoxrKeyKnownLimited(apiKey);
+  const preferS2 = serverMode === 'server2' || (serverMode === 'auto' && keyLimited);
+  if (preferS2) {
+    try {
+      return await scrapeFacebookServer2(target);
+    } catch (err2) {
+      if (serverMode === 'auto' && keyLimited) throw err2;
+      console.warn('[Facebook] Server 2 unavailable, failing over flexibly to Server 1:', err2);
+      try {
+        return await scrapeFacebookServer1(target, apiKey);
+      } catch (err1: any) {
+        if (isQuotaOrKeyMessage(err1?.message)) throw err2;
+        throw err1;
+      }
+    }
   }
   try {
     return await scrapeFacebookServer1(target, apiKey);
   } catch (err) {
-    console.warn('[Facebook] Server 1 failed, switching to Server 2:', err);
+    console.warn('[Facebook] Server 1 unavailable, failing over flexibly to Server 2:', err);
     return await scrapeFacebookServer2(target);
   }
 }
 
 
 // ----------------- YOUTUBE SCRAPER (PARALLELIZED & ENRICHED) -----------------
-async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMode = 'auto'): Promise<MediaMetadata> {
+async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMode = 'auto', skipS2Retry = false): Promise<MediaMetadata> {
   const target = await resolveRedirectUrl(url);
 
   // YouTube Community Posts & Photo Slides (single or multi-photo carousel)
@@ -382,9 +433,15 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
     return await scrapeYouTubePost(target);
   }
 
-  // Dedicated Server 2 fast free scraper
-  if (serverMode === 'server2') {
-    return await scrapeYouTubeServer2(target);
+  // Dedicated Server 2 fast free scraper (or auto mode when Server 1 quota is already known exhausted)
+  if (serverMode === 'server2' || (serverMode === 'auto' && isNeoxrKeyKnownLimited(apiKey) && !skipS2Retry)) {
+    try {
+      return await scrapeYouTubeServer2(target);
+    } catch (s2Err) {
+      if (skipS2Retry) throw s2Err;
+      console.warn('[YouTube] Server 2 unavailable, failing over flexibly to Server 1:', s2Err);
+      return await scrapeYouTube(target, apiKey, 'server1', true);
+    }
   }
 
   let title = 'YouTube Video';
@@ -462,6 +519,7 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
       }
       if (j?.msg) {
         lastNeoxrError = String(j.msg);
+        if (isQuotaOrKeyMessage(lastNeoxrError)) markNeoxrKeyLimited(apiKey, true);
       }
       return null;
     } catch (e: any) {
@@ -486,7 +544,7 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
         if (j720?.data?.url) direct720Url = j720.data.url;
         if (jAudio?.data?.url) directAudioUrl = jAudio.data.url;
 
-        const isQuotaOrKeyFailure = /apikey|limit|quota|expired|invalid|unauthorized/i.test(lastNeoxrError);
+        const isQuotaOrKeyFailure = isQuotaOrKeyMessage(lastNeoxrError);
 
         // Cascade to 480p and 360p in parallel if 720p was unavailable
         if (!direct720Url && !isQuotaOrKeyFailure) {
@@ -519,15 +577,14 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
     if (pageMeta.comments !== undefined && comments === undefined) comments = pageMeta.comments;
     if (pageMeta.songInfo) songInfo = pageMeta.songInfo;
 
-    if (serverMode === 'server1' && !direct720Url && !direct480Url && !direct360Url && !directAudioUrl) {
-      const detail = lastNeoxrError ? ` (${lastNeoxrError})` : '';
-      throw new Error(`Server 1 tidak dapat menemukan stream video YouTube${detail}.`);
-    }
-
-    // In Auto mode, if Server 1 (Neoxr) returned no streams (e.g. rate limit), seamlessly upgrade to Server 2 YouTube Engine
-    if (serverMode === 'auto' && !direct720Url && !direct480Url && !direct360Url && !directAudioUrl) {
+    // Flexibly fail over to Server 2 YouTube Engine whenever Server 1 returns no streams (in both Auto & Server 1 priority mode)
+    if (!direct720Url && !direct480Url && !direct360Url && !directAudioUrl) {
+      if (skipS2Retry) {
+        const detail = lastNeoxrError ? ` (${lastNeoxrError})` : '';
+        throw new Error(`Gagal mengekstrak video YouTube${detail}.`);
+      }
       try {
-        console.warn('[YouTube] Server 1 returned no streams in Auto mode, falling back to Server 2...');
+        console.warn('[YouTube] Server 1 returned no streams, failing over flexibly to Server 2...');
         return await scrapeYouTubeServer2(target);
       } catch (s2Err: any) {
         const s1Note = lastNeoxrError ? `Server 1: ${lastNeoxrError}` : 'Server 1 tidak tersedia';
@@ -684,10 +741,15 @@ async function scrapeInstagramServer1(target: string, apiKey?: string): Promise<
     headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
     signal: AbortSignal.timeout(8000)
   });
-  if (!neoRes.ok) throw new Error(`Server 1 Instagram HTTP ${neoRes.status}`);
+  if (!neoRes.ok) {
+    if (neoRes.status === 401 || neoRes.status === 403) markNeoxrKeyLimited(apiKey, true);
+    throw new Error(`Server 1 Instagram HTTP ${neoRes.status}`);
+  }
   const neoJson = await neoRes.json();
   if (!neoJson || !neoJson.status || !neoJson.data) {
-    throw new Error('Server 1 tidak dapat menemukan media Instagram.');
+    const msg = String(neoJson?.msg || neoJson?.message || '');
+    if (isQuotaOrKeyMessage(msg)) markNeoxrKeyLimited(apiKey, true);
+    throw new Error(msg || 'Server 1 tidak dapat menemukan media Instagram.');
   }
 
   const rawData = neoJson.data;
@@ -777,17 +839,26 @@ async function scrapeInstagramServer1(target: string, apiKey?: string): Promise<
 
 async function scrapeInstagram(url: string, apiKey?: string, serverMode: ServerMode = 'auto'): Promise<MediaMetadata> {
   const target = await resolveRedirectUrl(url);
-
-  if (serverMode === 'server1') {
-    return await scrapeInstagramServer1(target, apiKey);
-  }
-  if (serverMode === 'server2') {
-    return await scrapeInstagramServer2(target);
+  const keyLimited = isNeoxrKeyKnownLimited(apiKey);
+  const preferS2 = serverMode === 'server2' || (serverMode === 'auto' && keyLimited);
+  if (preferS2) {
+    try {
+      return await scrapeInstagramServer2(target);
+    } catch (err2) {
+      if (serverMode === 'auto' && keyLimited) throw err2;
+      console.warn('[Instagram] Server 2 unavailable, failing over flexibly to Server 1:', err2);
+      try {
+        return await scrapeInstagramServer1(target, apiKey);
+      } catch (err1: any) {
+        if (isQuotaOrKeyMessage(err1?.message)) throw err2;
+        throw err1;
+      }
+    }
   }
   try {
     return await scrapeInstagramServer1(target, apiKey);
   } catch (err) {
-    console.warn('[Instagram] Server 1 failed, switching to Server 2:', err);
+    console.warn('[Instagram] Server 1 unavailable, failing over flexibly to Server 2:', err);
     return await scrapeInstagramServer2(target);
   }
 }
@@ -808,10 +879,15 @@ async function scrapePinterestServer1(url: string, apiKey?: string): Promise<Med
     headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
     signal: AbortSignal.timeout(8000)
   });
-  if (!neoRes.ok) throw new Error(`Server 1 Pinterest HTTP ${neoRes.status}`);
+  if (!neoRes.ok) {
+    if (neoRes.status === 401 || neoRes.status === 403) markNeoxrKeyLimited(apiKey, true);
+    throw new Error(`Server 1 Pinterest HTTP ${neoRes.status}`);
+  }
   const neoJson = await neoRes.json();
   if (!neoJson || !neoJson.status || !neoJson.data) {
-    throw new Error('Server 1 tidak dapat menemukan media Pinterest.');
+    const msg = String(neoJson?.msg || neoJson?.message || '');
+    if (isQuotaOrKeyMessage(msg)) markNeoxrKeyLimited(apiKey, true);
+    throw new Error(msg || 'Server 1 tidak dapat menemukan media Pinterest.');
   }
 
   const d = neoJson.data;
@@ -886,16 +962,26 @@ async function scrapePinterestServer1(url: string, apiKey?: string): Promise<Med
 
 async function scrapePinterest(rawUrl: string, apiKey?: string, serverMode: ServerMode = 'auto'): Promise<MediaMetadata> {
   const url = await resolveRedirectUrl(rawUrl);
-  if (serverMode === 'server1') {
-    return await scrapePinterestServer1(url, apiKey);
-  }
-  if (serverMode === 'server2') {
-    return await scrapePinterestServer2(url);
+  const keyLimited = isNeoxrKeyKnownLimited(apiKey);
+  const preferS2 = serverMode === 'server2' || (serverMode === 'auto' && keyLimited);
+  if (preferS2) {
+    try {
+      return await scrapePinterestServer2(url);
+    } catch (err2) {
+      if (serverMode === 'auto' && keyLimited) throw err2;
+      console.warn('[Pinterest] Server 2 unavailable, failing over flexibly to Server 1:', err2);
+      try {
+        return await scrapePinterestServer1(url, apiKey);
+      } catch (err1: any) {
+        if (isQuotaOrKeyMessage(err1?.message)) throw err2;
+        throw err1;
+      }
+    }
   }
   try {
     return await scrapePinterestServer1(url, apiKey);
   } catch (err) {
-    console.warn('[Pinterest] Server 1 failed, switching to Server 2:', err);
+    console.warn('[Pinterest] Server 1 unavailable, failing over flexibly to Server 2:', err);
     return await scrapePinterestServer2(url);
   }
 }
@@ -985,13 +1071,8 @@ async function enrichSpotifyMetadata(
 }
 
 // ----------------- SPOTIFY SCRAPER -----------------
-async function scrapeSpotify(rawUrl: string, apiKey?: string, serverMode: ServerMode = 'auto'): Promise<MediaMetadata> {
+async function scrapeSpotify(rawUrl: string, apiKey?: string, serverMode: ServerMode = 'auto', skipS2Retry = false): Promise<MediaMetadata> {
   const trimmed = rawUrl.trim();
-
-  // Direct Server 2 mode (100% free & keyless — supports tracks, albums & playlists)
-  if (serverMode === 'server2') {
-    return await scrapeSpotifyServer2(trimmed);
-  }
 
   // Extract entity type and ID: track, playlist, album, episode
   const match = trimmed.match(/(?:spotify\.com\/(?:intl-[a-z]+\/)?(track|playlist|album|episode)\/([a-zA-Z0-9]+)|spotify\.link\/([a-zA-Z0-9]+))/i);
@@ -1011,6 +1092,18 @@ async function scrapeSpotify(rawUrl: string, apiKey?: string, serverMode: Server
   }
 
   const isPlaylist = entityType === 'playlist' || entityType === 'album';
+
+  // Server 2 mode (or Auto when Playlist or Server 1 quota exhausted): use keyless Server 2 first, with flexible S1 fallback
+  if (serverMode === 'server2' || (serverMode === 'auto' && !skipS2Retry && (isPlaylist || isNeoxrKeyKnownLimited(apiKey)))) {
+    try {
+      return await scrapeSpotifyServer2(trimmed);
+    } catch (s2Err) {
+      if (skipS2Retry || isPlaylist) throw s2Err;
+      console.warn('[Spotify] Server 2 unavailable, failing over flexibly to Server 1:', s2Err);
+      return await scrapeSpotify(trimmed, apiKey, 'server1', true);
+    }
+  }
+
   const envKey = ((typeof process !== 'undefined' && process.env ? process.env.NEOXR_API_KEY : undefined) || DEFAULT_NEOXR_KEY).trim().replace(/^["']|["']$/g, '');
   const neoKey = (apiKey || envKey || DEFAULT_NEOXR_KEY).trim().replace(/^["']|["']$/g, '');
 
@@ -1078,19 +1171,22 @@ async function scrapeSpotify(rawUrl: string, apiKey?: string, serverMode: Server
             }
           }
         }
+      } else if (neoJson?.msg && isQuotaOrKeyMessage(String(neoJson.msg))) {
+        markNeoxrKeyLimited(apiKey, true);
       }
+    } else if (neoRes.status === 401 || neoRes.status === 403) {
+      markNeoxrKeyLimited(apiKey, true);
     }
   } catch (neoErr: any) {
     console.warn('[Spotify Engine] Server 1 API check notice:', neoErr?.message || neoErr);
   }
 
-  if (serverMode === 'server1' && (!neoSucceeded || !fullDownloadUrl)) {
-    throw new Error('Server 1 tidak dapat menemukan media Spotify.');
-  }
-
-  // In Auto mode: if Server 1 failed / has no full song URL / or URL is playlist/album, use Server 2 Spotify engine
-  if (serverMode === 'auto' && (!neoSucceeded || !fullDownloadUrl || isPlaylist)) {
-    return await scrapeSpotifyServer2(trimmed);
+  // Flexibly fail over to Server 2 whenever Server 1 did not yield a full track URL (or playlist/album)
+  if (!neoSucceeded || !fullDownloadUrl || isPlaylist) {
+    if (!skipS2Retry) {
+      return await scrapeSpotifyServer2(trimmed);
+    }
+    throw new Error('Gagal mengekstrak media Spotify.');
   }
 
 
@@ -1282,128 +1378,429 @@ async function scrapeSpotify(rawUrl: string, apiKey?: string, serverMode: Server
   };
 }
 
-// ----------------- TERABOX SCRAPER -----------------
-async function scrapeTerabox(url: string, apiKey?: string, _serverMode: ServerMode = 'auto'): Promise<MediaMetadata> {
+// ----------------- TERABOX SCRAPER (Flexible S1 <-> Keyless S2 Multi-Source + Cache) -----------------
+const teraboxResultCache = new Map<string, { data: MediaMetadata; expiresAt: number }>();
+const inFlightTerabox = new Map<string, Promise<MediaMetadata>>();
+const TERABOX_CACHE_TTL_MS = 90_000;
 
+async function scrapeTerabox(url: string, apiKey?: string, serverMode: ServerMode = 'auto', forceRefresh = false): Promise<MediaMetadata> {
   const target = await resolveRedirectUrl(url);
   const envKey = ((typeof process !== 'undefined' && process.env ? process.env.NEOXR_API_KEY : undefined) || DEFAULT_NEOXR_KEY).trim().replace(/^["']|["']$/g, '');
   const key = (apiKey || envKey || DEFAULT_NEOXR_KEY).trim().replace(/^["']|["']$/g, '');
 
-  let rawItems: any[] = [];
+  const surlMatch = target.match(/(?:surl=|\/s\/)([a-zA-Z0-9_-]+)/i);
+  const fullSurl = surlMatch ? surlMatch[1] : '';
+  const strippedSurl = fullSurl.replace(/^1(?=[A-Za-z0-9_-]{8,})/, '');
+  const canonicalShareUrl = fullSurl ? `https://terabox.com/s/${fullSurl}` : target;
+  const altShareUrl = fullSurl ? `https://www.1024terabox.com/sharing/link?surl=${fullSurl}` : '';
 
-  // Attempt 1: Server 1 /api/terabox
-  try {
-    const endpoint = `${NEOXR_BASE_URL}/terabox?url=${encodeURIComponent(target)}&apikey=${encodeURIComponent(key)}`;
-    const response = await fetch(endpoint, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-        'Accept': 'application/json'
-      },
-      signal: AbortSignal.timeout(10000)
-    });
-
-    if (response.ok) {
-      const json = await response.json();
-      if (json && (json.status || json.data)) {
-        const candidates = Array.isArray(json.data)
-          ? json.data
-          : Array.isArray(json.data?.data)
-            ? json.data.data
-            : Array.isArray(json.data?.list)
-              ? json.data.list
-              : Array.isArray(json.data?.files)
-                ? json.data.files
-                : [json.data];
-        rawItems = candidates.filter((it: any) => it && (it.dlink || it.url || it.download));
-      }
-    }
-  } catch (neoErr) {
-    console.warn('[TeraBox] Server 1 attempt skipped:', neoErr);
+  const cacheKey = canonicalShareUrl;
+  const cachedEntry = !forceRefresh ? teraboxResultCache.get(cacheKey) : undefined;
+  if (cachedEntry && Date.now() < cachedEntry.expiresAt) {
+    return cachedEntry.data;
   }
 
-  // Attempt 2: TeraBox Cloud public share list API
-  if (rawItems.length === 0) {
-    try {
-      const surlMatch = target.match(/(?:surl=|\/s\/1?)([a-zA-Z0-9_-]+)/i);
-      const surl = surlMatch ? surlMatch[1] : '';
-      if (surl) {
-        const cloudRes = await fetch(`https://www.terabox.app/share/list?shorturl=${encodeURIComponent(surl)}&root=1`, {
+  const pendingReq = !forceRefresh ? inFlightTerabox.get(cacheKey) : undefined;
+  if (pendingReq) {
+    return pendingReq;
+  }
+
+  const runExtraction = async (): Promise<MediaMetadata> => {
+    let rawItems: any[] = [];
+    let sourceEngine = 'TeraBox Cloud Engine';
+
+    // Background metadata lookup from TeraBox official shorturlinfo (fast & reliable for thumbnail/size/filename)
+    const metaPromise = (async (): Promise<any[]> => {
+      if (!fullSurl) return [];
+      const surlVariants = strippedSurl && strippedSurl !== fullSurl ? [fullSurl, strippedSurl] : [fullSurl];
+      const infoHosts = ['https://www.1024terabox.com', 'https://www.terabox.app'];
+      for (const host of infoHosts) {
+        for (const s of surlVariants) {
+          try {
+            const infoRes = await fetch(`${host}/api/shorturlinfo?app_id=250528&shorturl=${encodeURIComponent(s)}&root=1`, {
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                'Referer': `${host}/`
+              },
+              signal: AbortSignal.timeout(5000)
+            });
+            if (infoRes.ok) {
+              const infoJson = await infoRes.json();
+              if (infoJson?.errno === 0 && Array.isArray(infoJson.list) && infoJson.list.length > 0) {
+                return infoJson.list.filter((it: any) => it && it.isdir !== 1 && it.isdir !== '1');
+              }
+            }
+          } catch {}
+        }
+      }
+      return [];
+    })();
+
+    const tryNeoxrTerabox = async (): Promise<any[]> => {
+      try {
+        const endpoint = `${NEOXR_BASE_URL}/terabox?url=${encodeURIComponent(target)}&apikey=${encodeURIComponent(key)}`;
+        const response = await fetch(endpoint, {
           headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Accept': 'application/json'
           },
           signal: AbortSignal.timeout(8000)
         });
-        if (cloudRes.ok) {
-          const cJson = await cloudRes.json();
-          if (cJson.errno === 0 && Array.isArray(cJson.list)) {
-            rawItems = cJson.list.filter((it: any) => it && (it.dlink || it.url || it.download) && it.isdir !== 1 && it.isdir !== '1');
+
+        if (response.ok) {
+          const json = await response.json();
+          if (json && (json.status || json.data)) {
+            const candidates = Array.isArray(json.data)
+              ? json.data
+              : Array.isArray(json.data?.data)
+                ? json.data.data
+                : Array.isArray(json.data?.list)
+                  ? json.data.list
+                  : Array.isArray(json.data?.files)
+                    ? json.data.files
+                    : [json.data];
+            const found = candidates.filter((it: any) => it && (it.dlink || it.url || it.download));
+            if (found.length > 0) return found;
+          } else if (json?.msg && isQuotaOrKeyMessage(String(json.msg))) {
+            markNeoxrKeyLimited(apiKey, true);
           }
+        } else if (response.status === 401 || response.status === 403) {
+          markNeoxrKeyLimited(apiKey, true);
+        }
+      } catch (neoErr) {
+        console.warn('[TeraBox] Server 1 attempt skipped:', neoErr);
+      }
+      return [];
+    };
+
+    const tryWdzoneTerabox = async (): Promise<any[]> => {
+      const shareUrls = Array.from(new Set([canonicalShareUrl, altShareUrl, target].filter((u) => /^https?:\/\//i.test(u))));
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const shareUrl = shareUrls[attempt % shareUrls.length];
+        try {
+          const wdRes = await fetch(`https://wdzone-terabox-api.vercel.app/api?url=${encodeURIComponent(shareUrl)}`, {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+              'Accept': 'application/json'
+            },
+            signal: AbortSignal.timeout(9000)
+          });
+          if (wdRes.ok) {
+            const wdJson = await wdRes.json();
+            const infoArr = wdJson?.['📜 Extracted Info'] || wdJson?.extracted_info || wdJson?.data;
+            if (Array.isArray(infoArr) && infoArr.length > 0) {
+              const mapped = infoArr
+                .map((entry: any, i: number) => {
+                  const direct =
+                    entry?.['🔽 Direct Download Link'] ||
+                    entry?.direct_link ||
+                    entry?.dlink ||
+                    entry?.download_link ||
+                    entry?.url;
+                  if (typeof direct !== 'string' || !direct.startsWith('http')) return null;
+                  const thumbObj = entry?.['🖼️ Thumbnails'] || entry?.thumbnails || {};
+                  const thumbUrl =
+                    (typeof entry?.['🖼️ Thumbnail'] === 'string' && entry['🖼️ Thumbnail']) ||
+                    (typeof thumbObj === 'object' && (thumbObj['850x580'] || thumbObj['360x270'] || Object.values(thumbObj).find((v) => typeof v === 'string'))) ||
+                    '';
+                  return {
+                    fs_id: `wd-${i}`,
+                    server_filename: entry?.['📂 Title'] || entry?.title || entry?.file_name || `TeraBox_File_${i + 1}.mp4`,
+                    size: entry?.['📏 Size'] || entry?.size || undefined,
+                    dlink: direct,
+                    thumbnail: typeof thumbUrl === 'string' ? thumbUrl : ''
+                  };
+                })
+                .filter(Boolean);
+              if (mapped.length > 0) return mapped;
+            }
+          }
+        } catch {}
+        if (attempt < 4) {
+          await new Promise((r) => setTimeout(r, 350 + attempt * 150));
         }
       }
-    } catch (cErr) {
-      console.warn('[TeraBox] Cloud share list skipped:', cErr);
-    }
-  }
-
-  if (rawItems.length === 0) {
-    throw new Error('Gagal mengekstrak berkas dari link TeraBox. Pastikan tautan masih aktif dan tidak diberi proteksi kata sandi.');
-  }
-
-  const files: TeraboxFile[] = rawItems.map((item: any, idx: number) => {
-    const filename = item.server_filename || item.filename || item.name || item.path?.replace(/^\//, '') || `TeraBox_File_${idx + 1}.mp4`;
-    const ext = (filename.split('.').pop() || 'mp4').toLowerCase();
-    const directUrl = item.dlink || item.url || item.download;
-    const thumb = item.thumbs?.url3 || item.thumbs?.url2 || item.thumbs?.url1 || item.thumbs?.icon || item.thumbnail || '';
-    const dur = typeof item.duration === 'number' ? item.duration : undefined;
-    const sizeBytes = item.bytes ? Number(item.bytes) : (typeof item.size === 'number' ? item.size : undefined);
-    const sizeLabel = typeof item.size === 'string' ? item.size : (sizeBytes ? formatBytes(sizeBytes) : undefined);
-
-    return {
-      id: String(item.fs_id || `tb-file-${idx}-${Date.now()}`),
-      filename,
-      size: sizeLabel,
-      sizeBytes,
-      extension: ext,
-      thumbnail: thumb,
-      duration: dur,
-      durationFormatted: dur ? formatDuration(dur) : undefined,
-      url: directUrl,
-      mediaType: detectTeraboxFileType(filename)
+      return [];
     };
-  }).filter((f) => Boolean(f.url));
 
-  if (files.length === 0) {
-    throw new Error('Link download langsung dari TeraBox tidak tersedia.');
-  }
+    const tryPublicShareList = async (): Promise<any[]> => {
+      if (!fullSurl) return [];
+      const surlVariants = strippedSurl && strippedSurl !== fullSurl ? [fullSurl, strippedSurl] : [fullSurl];
+      const hosts = ['https://www.1024terabox.com', 'https://www.terabox.app'];
+      for (const host of hosts) {
+        for (const s of surlVariants) {
+          try {
+            const cloudRes = await fetch(`${host}/share/list?shorturl=${encodeURIComponent(s)}&root=1`, {
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                'Referer': `${host}/`
+              },
+              signal: AbortSignal.timeout(7000)
+            });
+            if (cloudRes.ok) {
+              const cJson = await cloudRes.json();
+              if (cJson.errno === 0 && Array.isArray(cJson.list)) {
+                const found = cJson.list.filter((it: any) => it && (it.dlink || it.url || it.download) && it.isdir !== 1 && it.isdir !== '1');
+                if (found.length > 0) return found;
+              }
+            }
+          } catch {}
+        }
+      }
+      return [];
+    };
 
-  const primaryFile = files[0];
-  const formats: MediaFormat[] = files.map((file) => ({
-    id: `tb-${file.id}`,
-    quality: file.size ? `${file.filename} (${file.size})` : file.filename,
-    resolution: file.extension.toUpperCase(),
-    type: file.mediaType === 'audio' ? 'audio' : file.mediaType === 'photos' ? 'photos' : 'video',
-    extension: (file.extension as any) || 'mp4',
-    filesize: file.size,
-    filesizeBytes: file.sizeBytes,
-    url: file.url,
-    isDirect: true,
-    note: 'Unduh Langsung TeraBox (Direct Cloud)'
-  }));
+    const verifyDirectDlink = async (dlinkUrl: string): Promise<boolean> => {
+      try {
+        const probeRes = await fetch(dlinkUrl, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Range': 'bytes=0-15'
+          },
+          signal: AbortSignal.timeout(3500)
+        });
+        if (probeRes.ok) {
+          const ct = (probeRes.headers.get('content-type') || '').toLowerCase();
+          try { await probeRes.body?.cancel(); } catch {}
+          if (!ct.includes('text/html') && !ct.includes('text/plain') && !ct.includes('application/json')) {
+            return true;
+          }
+        } else {
+          try { await probeRes.body?.cancel(); } catch {}
+        }
+      } catch {}
+      return false;
+    };
 
-  return {
-    id: `tb_${primaryFile.id}`,
-    url: target,
-    platform: 'terabox',
-    title: primaryFile.filename,
-    author: 'TeraBox Cloud',
-    thumbnail: primaryFile.thumbnail || '',
-    duration: primaryFile.duration,
-    durationFormatted: primaryFile.durationFormatted,
-    formats,
-    files,
-    source: 'TeraBox Cloud Engine',
-    createdAt: new Date().toISOString()
+    const tryNativeTeraboxHls = async (): Promise<any[]> => {
+      if (!fullSurl) return [];
+      const surlVariants = strippedSurl && strippedSurl !== fullSurl ? [fullSurl, strippedSurl] : [fullSurl];
+      const hosts = ['https://www.1024terabox.com', 'https://www.terabox.app', 'https://www.freeterabox.com'];
+
+      for (const host of hosts) {
+        try {
+          const pageRes = await fetch(`${host}/sharing/link?surl=${encodeURIComponent(fullSurl)}`, {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+              'Accept': 'text/html,application/xhtml+xml'
+            },
+            signal: AbortSignal.timeout(6500)
+          });
+          if (!pageRes.ok) continue;
+          const setCookies = typeof pageRes.headers.getSetCookie === 'function'
+            ? pageRes.headers.getSetCookie()
+            : [pageRes.headers.get('set-cookie')].filter((c): c is string => Boolean(c));
+          const cookieHeader = setCookies.map((c) => c.split(';')[0]).filter(Boolean).join('; ');
+          const html = await pageRes.text();
+          let decodedEval = html;
+          const evalM = html.match(/decodeURIComponent\(`([^`]+)`\)/);
+          if (evalM?.[1]) {
+            try { decodedEval = decodeURIComponent(evalM[1]); } catch {}
+          }
+          const jsToken =
+            decodedEval.match(/fn\("([A-F0-9]{32,})"\)/i)?.[1] ||
+            html.match(/fn\(%22([A-F0-9]{32,})%22\)/i)?.[1] ||
+            '';
+
+          for (const s of surlVariants) {
+            try {
+              const infoRes = await fetch(`${host}/api/shorturlinfo?app_id=250528&shorturl=${encodeURIComponent(s)}&root=1`, {
+                headers: {
+                  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                  ...(cookieHeader ? { 'Cookie': cookieHeader } : {}),
+                  'Referer': `${host}/`
+                },
+                signal: AbortSignal.timeout(6000)
+              });
+              if (!infoRes.ok) continue;
+              const infoJson = await infoRes.json();
+              if (
+                infoJson?.errno !== 0 ||
+                !infoJson.uk ||
+                !infoJson.shareid ||
+                !infoJson.sign ||
+                !infoJson.timestamp ||
+                !Array.isArray(infoJson.list)
+              ) {
+                continue;
+              }
+
+              const filesList = infoJson.list.filter((it: any) => it && it.isdir !== 1 && it.isdir !== '1');
+              const resolvedItems: any[] = [];
+              for (const item of filesList) {
+                const filename = String(item.server_filename || item.filename || '');
+                if (item.dlink && typeof item.dlink === 'string' && item.dlink.startsWith('http')) {
+                  resolvedItems.push(item);
+                  continue;
+                }
+                if (detectTeraboxFileType(filename) !== 'video' || !item.fs_id) continue;
+
+                for (const streamType of ['M3U8_AUTO_720', 'M3U8_AUTO_480', 'M3U8_AUTO_360']) {
+                  try {
+                    const streamUrl =
+                      `${host}/share/streaming?app_id=250528` +
+                      `&uk=${encodeURIComponent(String(infoJson.uk))}` +
+                      `&shareid=${encodeURIComponent(String(infoJson.shareid))}` +
+                      `&type=${streamType}` +
+                      `&fid=${encodeURIComponent(String(item.fs_id))}` +
+                      `&sign=${encodeURIComponent(String(infoJson.sign))}` +
+                      `&timestamp=${encodeURIComponent(String(infoJson.timestamp))}` +
+                      (jsToken ? `&jsToken=${encodeURIComponent(jsToken)}` : '') +
+                      `&esl=1&isplayer=1&ehps=1&clienttype=0&channel=dubox&web=1`;
+                    const sRes = await fetch(streamUrl, {
+                      headers: {
+                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                        ...(cookieHeader ? { 'Cookie': cookieHeader } : {}),
+                        'Referer': `${host}/sharing/link?surl=${encodeURIComponent(fullSurl)}`
+                      },
+                      signal: AbortSignal.timeout(6000)
+                    });
+                    if (!sRes.ok) continue;
+                    const m3u8Text = await sRes.text();
+                    if (m3u8Text.includes('#EXTM3U')) {
+                      resolvedItems.push({
+                        ...item,
+                        dlink: streamUrl,
+                        bytes: item.size ? Number(item.size) : undefined
+                      });
+                      break;
+                    }
+                  } catch {}
+                }
+              }
+              if (resolvedItems.length > 0) return resolvedItems;
+            } catch {}
+          }
+        } catch {}
+      }
+      return [];
+    };
+
+    const keyLimited = isNeoxrKeyKnownLimited(apiKey);
+    const shouldTryS1First = serverMode === 'server1' || (serverMode === 'auto' && !keyLimited);
+    let triedS1 = false;
+
+    if (shouldTryS1First) {
+      const s1Items = await tryNeoxrTerabox();
+      triedS1 = true;
+      if (s1Items.length > 0 && (await verifyDirectDlink(s1Items[0].dlink || s1Items[0].url || s1Items[0].download))) {
+        rawItems = s1Items;
+        sourceEngine = 'Server 1 TeraBox Engine';
+      }
+    }
+
+    if (rawItems.length === 0) {
+      rawItems = await tryNativeTeraboxHls();
+      if (rawItems.length > 0) sourceEngine = 'Server 2 TeraBox Engine (Native Cloud)';
+    }
+
+    if (rawItems.length === 0) {
+      const wdItems = await tryWdzoneTerabox();
+      if (wdItems.length > 0 && (await verifyDirectDlink(wdItems[0].dlink))) {
+        rawItems = wdItems;
+        sourceEngine = 'Server 2 TeraBox Engine';
+      }
+    }
+
+    if (rawItems.length === 0) {
+      rawItems = await tryPublicShareList();
+      if (rawItems.length > 0) sourceEngine = 'TeraBox Cloud Engine';
+    }
+
+    if (rawItems.length === 0 && !triedS1 && !keyLimited) {
+      rawItems = await tryNeoxrTerabox();
+      if (rawItems.length > 0) sourceEngine = 'Server 1 TeraBox Engine';
+    }
+
+    // Enrich thumbnail, exact byte size & filename from official shorturlinfo when available
+    const metaList = await metaPromise;
+    if (metaList.length > 0 && rawItems.length > 0) {
+      rawItems = rawItems.map((it, idx) => {
+        const m = metaList[idx] || metaList.find((x: any) => x?.server_filename && x.server_filename === it.server_filename);
+        if (!m) return it;
+        return {
+          ...it,
+          fs_id: it.fs_id && !String(it.fs_id).startsWith('wd-') ? it.fs_id : (m.fs_id || it.fs_id),
+          server_filename: m.server_filename || it.server_filename,
+          bytes: it.bytes || (m.size ? Number(m.size) : undefined),
+          thumbs: it.thumbs || m.thumbs
+        };
+      });
+    }
+
+    if (rawItems.length === 0) {
+      throw new Error('Gagal mengekstrak berkas dari link TeraBox. Pastikan tautan masih aktif dan tidak diberi proteksi kata sandi.');
+    }
+
+    const files: TeraboxFile[] = rawItems.map((item: any, idx: number) => {
+      const filename = item.server_filename || item.filename || item.name || item.path?.replace(/^\//, '') || `TeraBox_File_${idx + 1}.mp4`;
+      const ext = (filename.split('.').pop() || 'mp4').toLowerCase();
+      const directUrl = item.dlink || item.url || item.download;
+      const thumb = item.thumbs?.url3 || item.thumbs?.url2 || item.thumbs?.url1 || item.thumbs?.icon || item.thumbnail || '';
+      const dur = typeof item.duration === 'number' ? item.duration : undefined;
+      const sizeBytes = item.bytes ? Number(item.bytes) : (typeof item.size === 'number' ? item.size : undefined);
+      const sizeLabel = typeof item.size === 'string' ? item.size : (sizeBytes ? formatBytes(sizeBytes) : undefined);
+
+      return {
+        id: String(item.fs_id || `tb-file-${idx}-${Date.now()}`),
+        filename,
+        size: sizeLabel,
+        sizeBytes,
+        extension: ext,
+        thumbnail: thumb,
+        duration: dur,
+        durationFormatted: dur ? formatDuration(dur) : undefined,
+        url: directUrl,
+        mediaType: detectTeraboxFileType(filename)
+      };
+    }).filter((f) => Boolean(f.url));
+
+    if (files.length === 0) {
+      throw new Error('Link download langsung dari TeraBox tidak tersedia.');
+    }
+
+    const primaryFile = files[0];
+    const formats: MediaFormat[] = files.map((file) => ({
+      id: `tb-${file.id}`,
+      quality: file.size ? `${file.filename} (${file.size})` : file.filename,
+      resolution: file.extension.toUpperCase(),
+      type: file.mediaType === 'audio' ? 'audio' : file.mediaType === 'photos' ? 'photos' : 'video',
+      extension: (file.extension as any) || 'mp4',
+      filesize: file.size,
+      filesizeBytes: file.sizeBytes,
+      url: file.url,
+      isDirect: true,
+      note: 'Unduh Langsung TeraBox (Direct Cloud)'
+    }));
+
+    const result: MediaMetadata = {
+      id: `tb_${primaryFile.id}`,
+      url: target,
+      platform: 'terabox',
+      title: primaryFile.filename,
+      author: 'TeraBox Cloud',
+      thumbnail: primaryFile.thumbnail || '',
+      duration: primaryFile.duration,
+      durationFormatted: primaryFile.durationFormatted,
+      formats,
+      files,
+      source: sourceEngine,
+      createdAt: new Date().toISOString()
+    };
+
+    if (teraboxResultCache.size >= 40) {
+      const oldestKey = teraboxResultCache.keys().next().value;
+      if (oldestKey) teraboxResultCache.delete(oldestKey);
+    }
+    teraboxResultCache.set(cacheKey, { data: result, expiresAt: Date.now() + TERABOX_CACHE_TTL_MS });
+    return result;
   };
+
+  const promise = runExtraction().finally(() => {
+    inFlightTerabox.delete(cacheKey);
+  });
+  inFlightTerabox.set(cacheKey, promise);
+  return promise;
 }
 
 // ----------------- NEOXR API SCRAPER (PRIMARY ENGINE) -----------------
@@ -1469,6 +1866,7 @@ async function scrapeNeoxr(targetUrl: string, platform: PlatformType, apiKey?: s
       });
 
       if (!response.ok) {
+        if (response.status === 401 || response.status === 403) markNeoxrKeyLimited(apiKey, true);
         lastErr = `HTTP ${response.status}`;
         continue;
       }
@@ -1481,6 +1879,7 @@ async function scrapeNeoxr(targetUrl: string, platform: PlatformType, apiKey?: s
           break;
         } else {
           lastErr = parsed?.msg || parsed?.message || 'Status respons Server 1 tidak valid';
+          if (isQuotaOrKeyMessage(lastErr)) markNeoxrKeyLimited(apiKey, true);
         }
       } catch (parseErr: any) {
         lastErr = `JSON parse error: ${parseErr.message}`;
@@ -1936,7 +2335,8 @@ async function scrapeNeoxr(targetUrl: string, platform: PlatformType, apiKey?: s
 export async function extractMedia(
   rawUrl: string,
   apiKey?: string,
-  serverMode: ServerMode = 'auto'
+  serverMode: ServerMode = 'auto',
+  options?: { forceRefresh?: boolean }
 ): Promise<MediaMetadata> {
   let url = extractFirstHttpUrl(rawUrl);
   if (!url) {
@@ -1961,14 +2361,8 @@ export async function extractMedia(
 
   const mode: ServerMode = serverMode || 'auto';
 
-  // Platforms without dedicated Server 2 backup (e.g. TeraBox) -> silently use Server 1
   // Twitter (X) uses free keyless Server 2 exclusively (Server 1 ignored for Twitter/X)
-  const effectiveMode: ServerMode =
-    platform === 'terabox' && mode === 'server2'
-      ? 'server1'
-      : platform === 'twitter'
-        ? 'server2'
-        : mode;
+  const effectiveMode: ServerMode = platform === 'twitter' ? 'server2' : mode;
 
   switch (platform) {
     case 'youtube':
@@ -1986,7 +2380,7 @@ export async function extractMedia(
     case 'spotify':
       return await scrapeSpotify(url, apiKey, effectiveMode);
     case 'terabox':
-      return await scrapeTerabox(url, apiKey, effectiveMode);
+      return await scrapeTerabox(url, apiKey, effectiveMode, Boolean(options?.forceRefresh));
     default:
       throw new Error('Platform tidak didukung.');
   }

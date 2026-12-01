@@ -468,7 +468,8 @@ async function fetchInstagramSsrData(shortcode: string, isReel: boolean): Promis
 }
 
 /**
- * Tier 2: kkinstagram.com Discordbot 302 mirror (handles single media & multi-slide carousels via img_index).
+ * Tier 2: kkinstagram.com / d.kkinstagram.com Discordbot mirror
+ * (handles Reels/Posts/Carousels, direct 302 Meta CDN redirects, /o1/v/ streams & HTML OG fallback).
  */
 async function fetchViaKkInstagram(shortcode: string, isReel: boolean): Promise<{
   videoUrls: string[];
@@ -476,84 +477,131 @@ async function fetchViaKkInstagram(shortcode: string, isReel: boolean): Promise<
   title?: string;
   author?: string;
 } | null> {
-  const pathType = isReel ? 'reel' : 'p';
-  const baseKk = `https://www.kkinstagram.com/${pathType}/${shortcode}/`;
+  const pathTypes = isReel ? ['reel', 'p'] : ['p', 'reel'];
+  const hosts = ['https://www.kkinstagram.com', 'https://d.kkinstagram.com'];
 
-  const probeKkRedirect = async (targetUrl: string): Promise<{ location: string; isHtml: boolean; htmlText?: string } | null> => {
+  const probeKk = async (targetUrl: string): Promise<{ location: string; directMediaUrl?: string; directCt?: string; htmlText?: string } | null> => {
     try {
       const res = await fetch(targetUrl, {
         redirect: 'manual',
         headers: {
           'User-Agent': 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)'
         },
-        signal: AbortSignal.timeout(7000)
+        signal: AbortSignal.timeout(9000)
       });
       const loc = res.headers.get('location') || '';
       if (res.status >= 300 && res.status < 400 && loc.startsWith('http')) {
-        return { location: loc, isHtml: false };
+        try { await res.body?.cancel(); } catch {}
+        return { location: loc };
+      }
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && (ct.startsWith('video/') || ct.startsWith('image/'))) {
+        try { await res.body?.cancel(); } catch {}
+        return { location: '', directMediaUrl: res.url || targetUrl, directCt: ct };
       }
       if (res.ok) {
         const htmlText = await res.text();
-        return { location: '', isHtml: true, htmlText };
+        return { location: '', htmlText };
       }
+      try { await res.body?.cancel(); } catch {}
     } catch {}
     return null;
   };
 
-  const first = await probeKkRedirect(baseKk);
-  if (!first) return null;
+  const isJunkAssetUrl = (u: string): boolean =>
+    /rsrc\.php|static\.cdninstagram\.com|kkinstagram\.com\/(?:static|favicon|assets)|s150x150|p150x150|150x150|profile_pic/i.test(u);
 
-  const videoUrls: string[] = [];
-  const imageUrls: string[] = [];
-  let title: string | undefined;
-  let author: string | undefined;
-
-  const classifyRedirectUrl = (u: string) => {
-    if (!u || !u.startsWith('http')) return;
-    if (/\.mp4(\?|$)/i.test(u) || u.includes('video')) {
-      if (!videoUrls.includes(u)) videoUrls.push(u);
-    } else {
-      if (!imageUrls.includes(u)) imageUrls.push(u);
+  const resolveMediaKind = async (u: string, hintReel: boolean, explicitCt?: string): Promise<'video' | 'image' | null> => {
+    if (!u || !u.startsWith('http') || isJunkAssetUrl(u)) return null;
+    if (explicitCt?.startsWith('video/')) return 'video';
+    if (explicitCt?.startsWith('image/')) return 'image';
+    if (/\.mp4(\?|$)/i.test(u) || /\/o1\/v\//i.test(u) || /[?&]efg=[^&]*video/i.test(u) || u.includes('video')) {
+      return 'video';
     }
+    if (/\.(jpg|jpeg|png|webp)(\?|$)/i.test(u)) {
+      return 'image';
+    }
+    try {
+      const headRes = await fetch(u, {
+        method: 'HEAD',
+        redirect: 'follow',
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+        signal: AbortSignal.timeout(3000)
+      });
+      const ct = (headRes.headers.get('content-type') || '').toLowerCase();
+      try { await headRes.body?.cancel(); } catch {}
+      if (ct.startsWith('video/')) return 'video';
+      if (ct.startsWith('image/')) return 'image';
+    } catch {}
+    return hintReel ? 'video' : 'image';
   };
 
-  if (first.location) {
-    classifyRedirectUrl(first.location);
-    // Probe additional carousel slides if index 1 is an image
-    if (imageUrls.length > 0 && !isReel) {
-      const probePromises = Array.from({ length: 9 }, (_, i) =>
-        probeKkRedirect(`${baseKk}?img_index=${i + 2}`)
-      );
-      const slideResults = await Promise.allSettled(probePromises);
-      for (const r of slideResults) {
-        if (r.status === 'fulfilled' && r.value?.location) {
-          if (r.value.location === first.location) break;
-          classifyRedirectUrl(r.value.location);
-        } else {
-          break;
+  for (const host of hosts) {
+    for (const pathType of pathTypes) {
+      const baseKk = `${host}/${pathType}/${shortcode}/`;
+      const first = await probeKk(baseKk);
+      if (!first) continue;
+
+      const videoUrls: string[] = [];
+      const imageUrls: string[] = [];
+      let title: string | undefined;
+      let author: string | undefined;
+
+      const pushClassified = async (u: string, explicitCt?: string) => {
+        const kind = await resolveMediaKind(u, pathType === 'reel', explicitCt);
+        if (kind === 'video') {
+          if (!videoUrls.includes(u)) videoUrls.push(u);
+        } else if (kind === 'image') {
+          if (!imageUrls.includes(u)) imageUrls.push(u);
         }
+      };
+
+      const mediaLocation = first.location || first.directMediaUrl || '';
+      if (mediaLocation) {
+        await pushClassified(mediaLocation, first.directCt);
+
+        // Probe additional carousel slides (?img_index=2..10) when not strictly a single-video reel
+        if ((imageUrls.length > 0 || pathType === 'p') && !isReel) {
+          const probePromises = Array.from({ length: 9 }, (_, i) =>
+            probeKk(`${baseKk}?img_index=${i + 2}`)
+          );
+          const slideResults = await Promise.allSettled(probePromises);
+          for (const r of slideResults) {
+            if (r.status === 'fulfilled' && r.value) {
+              const nextLoc = r.value.location || r.value.directMediaUrl || '';
+              if (!nextLoc || nextLoc === mediaLocation) break;
+              await pushClassified(nextLoc, r.value.directCt);
+            } else {
+              break;
+            }
+          }
+        }
+      } else if (first.htmlText) {
+        const $ = cheerio.load(first.htmlText);
+        const ogVid = $('meta[property="og:video"], meta[property="og:video:secure_url"], video source, video').first().attr('content')?.trim()
+          || $('video source, video').first().attr('src')?.trim();
+        const ogImg = $('meta[property="og:image"]').attr('content')?.trim();
+        const ogDesc = $('meta[property="og:description"]').attr('content')?.trim();
+        const ogTitle = $('meta[property="og:title"]').attr('content')?.trim();
+        if (ogDesc) title = ogDesc;
+        if (ogTitle) author = ogTitle.replace(/^@/, '');
+        if (ogVid) await pushClassified(ogVid);
+        if (ogImg) await pushClassified(ogImg);
+      }
+
+      if (videoUrls.length > 0 || imageUrls.length > 0) {
+        return { videoUrls, imageUrls, title, author };
       }
     }
-  } else if (first.htmlText) {
-    const $ = cheerio.load(first.htmlText);
-    const ogVid = $('meta[property="og:video"], meta[property="og:video:secure_url"]').attr('content')?.trim();
-    const ogImg = $('meta[property="og:image"]').attr('content')?.trim();
-    const ogDesc = $('meta[property="og:description"]').attr('content')?.trim();
-    const ogTitle = $('meta[property="og:title"]').attr('content')?.trim();
-    if (ogDesc) title = ogDesc;
-    if (ogTitle) author = ogTitle.replace(/^@/, '');
-    if (ogVid) classifyRedirectUrl(ogVid);
-    if (ogImg) classifyRedirectUrl(ogImg);
   }
 
-  if (videoUrls.length === 0 && imageUrls.length === 0) return null;
-  return { videoUrls, imageUrls, title, author };
+  return null;
 }
 
 /**
- * Tier 3: embed/captioned fallback
+ * Tier 3: embed/captioned fallback (with login-shell guard)
  */
-async function fetchViaEmbedCaptioned(shortcode: string): Promise<{
+async function fetchViaEmbedCaptioned(shortcode: string, isReel: boolean): Promise<{
   videoUrls: string[];
   imageUrls: string[];
   title?: string;
@@ -562,35 +610,77 @@ async function fetchViaEmbedCaptioned(shortcode: string): Promise<{
   comments?: string;
   views?: string;
 } | null> {
-  try {
-    const res = await fetch(`https://www.instagram.com/p/${shortcode}/embed/captioned/`, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-      },
-      signal: AbortSignal.timeout(7000)
-    });
-    if (!res.ok) return null;
-    const html = await res.text();
-    const $ = cheerio.load(html);
-    const author = $('.UsernameText').first().text().trim() || undefined;
-    const title = $('.Caption').first().text().trim() || undefined;
-    const likes = (html.match(/([\d,\.KMB]+)\s+likes/i) || html.match(/"edge_media_preview_like":\{"count":(\d+)/))?.[1];
-    const comments = (html.match(/([\d,\.KMB]+)\s+comments/i) || html.match(/"edge_media_to_comment":\{"count":(\d+)/))?.[1];
-    const views = html.match(/"video_view_count":(\d+)/)?.[1];
+  const embedUrls = isReel
+    ? [
+        `https://www.instagram.com/reel/${shortcode}/embed/captioned/`,
+        `https://www.instagram.com/p/${shortcode}/embed/captioned/`,
+        `https://www.instagram.com/p/${shortcode}/embed/`
+      ]
+    : [
+        `https://www.instagram.com/p/${shortcode}/embed/captioned/`,
+        `https://www.instagram.com/p/${shortcode}/embed/`
+      ];
 
-    const cdnMatches = [...html.matchAll(/https:\/\/[^"'\s\\]*(?:cdninstagram\.com|fbcdn\.net)\/[^"'\s\\]+/gi)]
-      .map((m) => m[0].replace(/\\u0026/g, '&').replace(/\\/g, ''))
-      .filter((u) => !u.includes('rsrc.php'));
+  for (const embedUrl of embedUrls) {
+    try {
+      const res = await fetch(embedUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+        },
+        signal: AbortSignal.timeout(7000)
+      });
+      if (!res.ok) continue;
+      const html = await res.text();
+      if (!html) continue;
 
-    const videoUrls = [...new Set(cdnMatches.filter((u) => u.includes('.mp4')))];
-    const imageUrls = [...new Set(cdnMatches.filter((u) => (u.includes('.jpg') || u.includes('.webp')) && !u.includes('s150x150')))];
+      // Ignore unauthenticated Instagram login/app shells so static UI icons are never treated as post photos
+      const hasMediaPayload =
+        html.includes('video_url') ||
+        html.includes('video_versions') ||
+        html.includes('image_versions2') ||
+        html.includes('gql_data') ||
+        html.includes('EmbeddedMediaImage') ||
+        html.includes('.mp4');
+      if (!hasMediaPayload && html.length > 250000) {
+        continue;
+      }
 
-    if (videoUrls.length === 0 && imageUrls.length === 0) return null;
-    return { videoUrls, imageUrls, title, author, likes, comments, views };
-  } catch {
-    return null;
+      const $ = cheerio.load(html);
+      const author = $('.UsernameText').first().text().trim() || undefined;
+      const title = $('.Caption').first().text().trim() || undefined;
+      const likes = (html.match(/([\d,.KMB]+)\s+likes/i) || html.match(/"edge_media_preview_like":\{"count":(\d+)/))?.[1];
+      const comments = (html.match(/([\d,.KMB]+)\s+comments/i) || html.match(/"edge_media_to_comment":\{"count":(\d+)/))?.[1];
+      const views = html.match(/"video_view_count":(\d+)/)?.[1];
+
+      const videoUrls: string[] = [];
+      const imageUrls: string[] = [];
+
+      const unescapeIg = (s: string) => s.replace(/\\u0026/g, '&').replace(/\\\//g, '/').replace(/\\/g, '');
+      const vidJsonMatches = [...html.matchAll(/"video_url":"(https:[^"]+)"/gi)];
+      for (const m of vidJsonMatches) {
+        const u = unescapeIg(m[1]);
+        if (u.startsWith('http') && !videoUrls.includes(u)) videoUrls.push(u);
+      }
+
+      const cdnMatches = [...html.matchAll(/https:\/\/[^"'\s\\]*(?:cdninstagram\.com|fbcdn\.net)\/[^"'\s\\]+/gi)]
+        .map((m) => unescapeIg(m[0]))
+        .filter((u) => !/rsrc\.php|static\.cdninstagram\.com|s150x150|150x150/i.test(u));
+
+      for (const u of cdnMatches) {
+        if (u.includes('.mp4') || /\/o1\/v\//i.test(u)) {
+          if (!videoUrls.includes(u)) videoUrls.push(u);
+        } else if ((u.includes('.jpg') || u.includes('.webp')) && !u.includes('profile_pic')) {
+          if (!imageUrls.includes(u)) imageUrls.push(u);
+        }
+      }
+
+      if (videoUrls.length > 0 || imageUrls.length > 0) {
+        return { videoUrls, imageUrls, title, author, likes, comments, views };
+      }
+    } catch {}
   }
+  return null;
 }
 
 /**
@@ -601,7 +691,7 @@ async function fetchViaEmbedCaptioned(shortcode: string): Promise<{
  *   - Full DASH multi-resolution videos (1080p, 720p, 540p, 480p, 360p, 240p) + audio/mp4
  *   - Full multi-slide carousel_media (all photo + video slides)
  *   - Multi-resolution image_versions2 photo tiers (Asli HD, 1080p, 720p, 480p)
- * Tier 2: kkinstagram.com (Discordbot 302 mirror + ?img_index carousel probe)
+ * Tier 2: kkinstagram.com / d.kkinstagram.com (Discordbot 302 mirror + ?img_index carousel probe)
  * Tier 3: embed/captioned legacy fallback
  */
 export async function scrapeInstagramServer2(rawUrl: string): Promise<MediaMetadata> {
@@ -851,7 +941,7 @@ export async function scrapeInstagramServer2(rawUrl: string): Promise<MediaMetad
 
   // ----------------- TIER 3: embed/captioned Fallback -----------------
   if (formats.length === 0) {
-    const emb = await fetchViaEmbedCaptioned(shortcode);
+    const emb = await fetchViaEmbedCaptioned(shortcode, isReel);
     if (emb) {
       if (!title && emb.title) title = emb.title;
       if (author === 'Instagram Creator' && emb.author) author = emb.author;

@@ -29,6 +29,7 @@ export const PhotoSlideCard: React.FC<PhotoSlideCardProps> = ({ media }) => {
   const [zipProgress, setZipProgress] = useState<string>('');
   const [isDownloadingSingle, setIsDownloadingSingle] = useState<boolean>(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
+  const [errorToast, setErrorToast] = useState<string | null>(null);
 
   const currentImage = images[currentIndex] || images[0];
 
@@ -82,6 +83,7 @@ export const PhotoSlideCard: React.FC<PhotoSlideCardProps> = ({ media }) => {
 
     setIsZipping(true);
     setSuccessToast(null);
+    setErrorToast(null);
     setZipProgress(`Menyiapkan ${total} foto...`);
 
     try {
@@ -172,7 +174,8 @@ export const PhotoSlideCard: React.FC<PhotoSlideCardProps> = ({ media }) => {
       setTimeout(() => setSuccessToast(null), 3500);
     } catch (err: any) {
       console.error('ZIP generation error:', err);
-      alert(err.message || 'Gagal membuat file ZIP. Silakan coba lagi.');
+      setErrorToast(err?.message || 'Gagal membuat file ZIP. Silakan coba lagi.');
+      setTimeout(() => setErrorToast(null), 4000);
     } finally {
       setIsZipping(false);
       setZipProgress('');
@@ -268,11 +271,17 @@ export const PhotoSlideCard: React.FC<PhotoSlideCardProps> = ({ media }) => {
         )}
       </div>
 
-      {/* Success Toast */}
+      {/* Success / Error Toast */}
       {successToast && (
         <div className="mt-3 p-2.5 rounded-xl bg-emerald-950/80 border border-emerald-500/60 text-emerald-300 text-xs font-bold flex items-center gap-2 justify-center animate-in fade-in">
           <CheckCircle2 className="h-4 w-4 text-emerald-400" />
           <span>{successToast}</span>
+        </div>
+      )}
+      {errorToast && (
+        <div className="mt-3 p-2.5 rounded-xl bg-red-950/80 border border-red-500/60 text-red-300 text-xs font-bold flex items-center gap-2 justify-center animate-in fade-in">
+          <X className="h-4 w-4 text-red-400" />
+          <span>{errorToast}</span>
         </div>
       )}
 

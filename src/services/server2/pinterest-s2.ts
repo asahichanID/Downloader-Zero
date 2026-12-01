@@ -397,7 +397,7 @@ async function fetchPinResourceJson(pinId: string): Promise<any | null> {
         'X-Pinterest-PWS-Handler': 'www/pin/[id].js',
         'Referer': `https://www.pinterest.com/pin/${pinId}/`
       },
-      signal: AbortSignal.timeout(9000)
+      signal: AbortSignal.timeout(6500)
     });
     if (!res.ok) return null;
     const json = await res.json().catch(() => null);
@@ -405,6 +405,194 @@ async function fetchPinResourceJson(pinId: string): Promise<any | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * Extracts balanced JSON object literals inside Pinterest Relay / SSR HTML.
+ */
+function parseBalancedJsonAt(text: string, startBraceIdx: number): any | null {
+  if (startBraceIdx < 0 || text[startBraceIdx] !== '{') return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = startBraceIdx; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) {
+        esc = false;
+      } else if (ch === '\\') {
+        esc = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+    } else {
+      if (ch === '"') {
+        inStr = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          try {
+            return JSON.parse(text.slice(startBraceIdx, i + 1));
+          } catch {
+            return null;
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Normalizes Pinterest Relay GraphQL `v3GetPinQueryv2.data` / `__PWS_DATA__` pin objects
+ * (camelCase) into the unified shape expected by scrapePinterestServer2 / resolvePinterestServer2.
+ */
+function normalizeRelayPinObject(raw: any): any | null {
+  if (!raw || typeof raw !== 'object' || raw.__typename === 'PinNotFound' || raw.__isError) {
+    return null;
+  }
+
+  const normalized: any = { ...raw };
+
+  if (!normalized.title) {
+    normalized.title = raw.title || raw.gridTitle || raw.seoTitle || raw.closeupUnifiedDescription || raw.description || '';
+  }
+
+  const normalizeUser = (u: any) => {
+    if (!u || typeof u !== 'object') return undefined;
+    return {
+      ...u,
+      full_name: u.full_name || u.fullName || u.username || '',
+      username: u.username || ''
+    };
+  };
+  if (raw.nativeCreator || raw.originPinner || raw.pinner || raw.native_creator) {
+    normalized.native_creator = normalizeUser(raw.native_creator || raw.nativeCreator || raw.originPinner);
+    normalized.pinner = normalizeUser(raw.pinner);
+  }
+
+  if (raw.repinCount !== undefined && normalized.repin_count === undefined) {
+    normalized.repin_count = raw.repinCount;
+  }
+  if (raw.commentCount !== undefined && normalized.comment_count === undefined) {
+    normalized.comment_count = raw.commentCount;
+  }
+
+  // Normalize images_orig / images_736x / images_564x / images_474x / images_236x
+  if (!normalized.images || typeof normalized.images !== 'object') {
+    const imgs: Record<string, any> = {};
+    const keyMap: Array<[string, string]> = [
+      ['orig', 'images_orig'],
+      ['originals', 'images_originals'],
+      ['1200x', 'images_1200x'],
+      ['750x', 'images_750x'],
+      ['736x', 'images_736x'],
+      ['564x', 'images_564x'],
+      ['474x', 'images_474x'],
+      ['236x', 'images_236x']
+    ];
+    for (const [targetKey, relayKey] of keyMap) {
+      if (raw[relayKey]?.url) {
+        imgs[targetKey] = raw[relayKey];
+      }
+    }
+    if (!imgs.orig && typeof raw.imageLargeUrl === 'string' && raw.imageLargeUrl.startsWith('http')) {
+      imgs.orig = { url: raw.imageLargeUrl };
+    }
+    if (Object.keys(imgs).length > 0) {
+      normalized.images = imgs;
+    }
+  }
+
+  // Normalize videos.videoList -> videos.video_list
+  if (raw.videos && typeof raw.videos === 'object') {
+    const vList = raw.videos.video_list || raw.videos.videoList;
+    if (vList && typeof vList === 'object') {
+      normalized.videos = { ...raw.videos, video_list: vList };
+    }
+  }
+
+  // Normalize carouselData.carouselSlots -> carousel_data.carousel_slots
+  if (!normalized.carousel_data && raw.carouselData) {
+    const slots = raw.carouselData.carousel_slots || raw.carouselData.carouselSlots;
+    if (Array.isArray(slots)) {
+      normalized.carousel_data = {
+        carousel_slots: slots.map((s: any) => ({
+          ...s,
+          images: s?.images || (s?.images_orig || s?.images_736x ? { orig: s.images_orig, '736x': s.images_736x } : undefined),
+          videos: s?.videos ? { ...s.videos, video_list: s.videos.video_list || s.videos.videoList } : undefined
+        }))
+      };
+    }
+  }
+
+  // Normalize storyPinData.pages -> story_pin_data.pages
+  if (!normalized.story_pin_data && raw.storyPinData) {
+    const pages = raw.storyPinData.pages;
+    if (Array.isArray(pages)) {
+      normalized.story_pin_data = {
+        pages: pages.map((p: any) => ({
+          ...p,
+          image: p?.image || (p?.imageAdjusted?.images ? p.imageAdjusted : undefined),
+          image_adjusted: p?.image_adjusted || p?.imageAdjusted,
+          video: p?.video ? { ...p.video, video_list: p.video.video_list || p.video.videoList } : undefined,
+          blocks: Array.isArray(p?.blocks)
+            ? p.blocks.map((b: any) => ({
+                ...b,
+                video: b?.video ? { ...b.video, video_list: b.video.video_list || b.video.videoList } : undefined
+              }))
+            : undefined
+        }))
+      };
+    }
+  }
+
+  return normalized;
+}
+
+function extractRelayPinFromHtml(html: string, pinId?: string): any | null {
+  if (!html) return null;
+
+  // 1. Parse __PWS_RELAY_REGISTER_COMPLETED_REQUEST__("...", { ... }) payloads
+  const marker = '__PWS_RELAY_REGISTER_COMPLETED_REQUEST__("';
+  let searchPos = 0;
+  while ((searchPos = html.indexOf(marker, searchPos)) !== -1) {
+    const closeQuote = html.indexOf('"', searchPos + marker.length);
+    if (closeQuote === -1) break;
+    let braceIdx = closeQuote + 1;
+    while (braceIdx < html.length && (html[braceIdx] === ',' || html[braceIdx] === ' ' || html[braceIdx] === '\n')) {
+      braceIdx++;
+    }
+    if (html[braceIdx] === '{') {
+      const payload = parseBalancedJsonAt(html, braceIdx);
+      const rawPin =
+        payload?.data?.v3GetPinQueryv2?.data ||
+        payload?.data?.v3GetPinQuery?.data ||
+        payload?.data?.pin?.data ||
+        payload?.data?.pin;
+      const norm = normalizeRelayPinObject(rawPin);
+      if (norm) return norm;
+    }
+    searchPos = closeQuote + 1;
+  }
+
+  // 2. Parse <script id="__PWS_DATA__">
+  const pwsMatch = html.match(/<script\s+id="__PWS_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
+  if (pwsMatch?.[1]) {
+    try {
+      const pws = JSON.parse(pwsMatch[1]);
+      const pinsMap = pws?.props?.initialReduxState?.pins;
+      if (pinsMap && typeof pinsMap === 'object') {
+        const candidate = (pinId && pinsMap[pinId]) || Object.values(pinsMap)[0];
+        const norm = normalizeRelayPinObject(candidate);
+        if (norm) return norm;
+      }
+    } catch {}
+  }
+
+  return null;
 }
 
 interface ExtractedPinMedia {
@@ -580,9 +768,10 @@ async function buildVideoAndAudioFormatsFromVideoList(
 }
 
 /**
- * Tier 2 HTML / Relay Fallback Scraper (used if PinResource returns null, e.g., search `e1_` links or strict rate limits).
+ * Tier 2 HTML / Relay Fallback Scraper (used if PinResource returns 403/null).
+ * Parses Pinterest's Relay GraphQL JSON (`v3GetPinQueryv2`), `__PWS_DATA__`, preload links, and OpenGraph tags.
  */
-async function scrapePinterestHtmlFallback(targetUrl: string): Promise<Partial<ExtractedPinMedia> | null> {
+async function scrapePinterestHtmlFallback(targetUrl: string, pinId?: string): Promise<Partial<ExtractedPinMedia> & { relayPin?: any } | null> {
   const tryFetchHtml = async (ua: string) => {
     const res = await fetch(targetUrl, {
       headers: {
@@ -604,10 +793,15 @@ async function scrapePinterestHtmlFallback(targetUrl: string): Promise<Partial<E
   const combined = desktopHtml || botHtml;
   if (!combined) return null;
 
+  const relayPin = extractRelayPinFromHtml(desktopHtml, pinId) || extractRelayPinFromHtml(botHtml, pinId);
+
   const $ = cheerio.load(botHtml || desktopHtml);
+  const $desk = desktopHtml ? cheerio.load(desktopHtml) : $;
   let title =
     $('meta[property="og:title"]').attr('content') ||
+    $desk('meta[property="og:title"]').attr('content') ||
     $('title').text() ||
+    $desk('title').text() ||
     '';
   title = title.replace(/\s*\|\s*Pinterest.*$/i, '').replace(/\s+on Pinterest$/i, '').trim();
 
@@ -629,7 +823,12 @@ async function scrapePinterestHtmlFallback(targetUrl: string): Promise<Partial<E
       !u.includes('d53b014d86a6b6761bf649a0ed813c2b') // skip Pinterest CSS UI asset
   );
 
-  const ogImg = $('meta[property="og:image"]').attr('content') || '';
+  const preloadImg = $desk('link#pin-image-preload').attr('href') || $desk('link[rel="preload"][as="image"]').attr('href') || '';
+  if (preloadImg && preloadImg.startsWith('http') && !rawPhotoMatches.includes(preloadImg)) {
+    rawPhotoMatches.unshift(preloadImg);
+  }
+
+  const ogImg = $('meta[property="og:image"]').attr('content') || $desk('meta[property="og:image"]').attr('content') || '';
   if (ogImg && ogImg.startsWith('http') && !rawPhotoMatches.includes(ogImg)) {
     rawPhotoMatches.unshift(ogImg);
   }
@@ -646,10 +845,11 @@ async function scrapePinterestHtmlFallback(targetUrl: string): Promise<Partial<E
 
   return {
     title: title || 'Pinterest Media',
-    thumbnail: ogImg || uniquePhotos[0] || '',
+    thumbnail: ogImg || preloadImg || uniquePhotos[0] || '',
     photoUrls: uniquePhotos,
     hlsMasterUrl: hlsMatch?.[0] || '',
-    directV720Url: directV720
+    directV720Url: directV720,
+    relayPin
   };
 }
 
@@ -681,8 +881,16 @@ export async function scrapePinterestServer2(rawUrl: string): Promise<MediaMetad
   let fallbackHlsMasterUrl = '';
   let fallbackDirectMp4Url = '';
 
-  // ----------------- TIER 1: Pinterest Resource JSON API -----------------
-  const pinData = pinId && /^\d+$/.test(pinId) ? await fetchPinResourceJson(pinId) : null;
+  // ----------------- TIER 1 + TIER 2: Relay HTML + Resource JSON -----------------
+  let pinData = pinId && /^\d+$/.test(pinId) ? await fetchPinResourceJson(pinId) : null;
+  let htmlFb: (Partial<ExtractedPinMedia> & { relayPin?: any }) | null = null;
+
+  if (!pinData) {
+    htmlFb = await scrapePinterestHtmlFallback(canonicalUrl, pinId);
+    if (htmlFb?.relayPin) {
+      pinData = htmlFb.relayPin;
+    }
+  }
 
   if (pinData) {
     title =
@@ -766,10 +974,10 @@ export async function scrapePinterestServer2(rawUrl: string): Promise<MediaMetad
     }
   }
 
-  // ----------------- TIER 2: HTML / Relay Fallback -----------------
+  // ----------------- Apply regex HTML fallback when structured fields missing -----------------
   let htmlFallbackPhotos: string[] = [];
   if (!videoListObj && candidatePhotoInputs.length === 0) {
-    const fb = await scrapePinterestHtmlFallback(canonicalUrl);
+    const fb = htmlFb || await scrapePinterestHtmlFallback(canonicalUrl, pinId);
     if (fb) {
       if (!title && fb.title) title = fb.title;
       if (!thumbnail && fb.thumbnail) thumbnail = fb.thumbnail;
@@ -779,6 +987,9 @@ export async function scrapePinterestServer2(rawUrl: string): Promise<MediaMetad
         htmlFallbackPhotos = fb.photoUrls;
       }
     }
+  } else if (htmlFb) {
+    if (!title && htmlFb.title) title = htmlFb.title;
+    if (!thumbnail && htmlFb.thumbnail) thumbnail = htmlFb.thumbnail;
   }
 
   // Always auto-upgrade all photos & slides to max Ultra HD `/originals/`
@@ -886,7 +1097,14 @@ export async function resolvePinterestServer2(
 }> {
   const canonicalUrl = await resolvePinterestUrl(rawUrl);
   const pinId = extractPinId(canonicalUrl);
-  const pinData = pinId && /^\d+$/.test(pinId) ? await fetchPinResourceJson(pinId) : null;
+  let pinData = pinId && /^\d+$/.test(pinId) ? await fetchPinResourceJson(pinId) : null;
+  let htmlFb: (Partial<ExtractedPinMedia> & { relayPin?: any }) | null = null;
+  if (!pinData) {
+    htmlFb = await scrapePinterestHtmlFallback(canonicalUrl, pinId);
+    if (htmlFb?.relayPin) {
+      pinData = htmlFb.relayPin;
+    }
+  }
 
   if (type === 'photos') {
     const rawPhoto = pickBestRawImageFromMap(pinData?.images)?.url || '';
@@ -898,7 +1116,7 @@ export async function resolvePinterestServer2(
         resolution: targetResolution || 'HD Foto'
       };
     }
-    const fb = await scrapePinterestHtmlFallback(canonicalUrl);
+    const fb = htmlFb || await scrapePinterestHtmlFallback(canonicalUrl, pinId);
     const fbPhoto = fb?.photoUrls?.[0] || fb?.thumbnail || '';
     if (fbPhoto) {
       return {
@@ -931,7 +1149,7 @@ export async function resolvePinterestServer2(
   let fallbackHls = '';
   let fallbackMp4 = '';
   if (!videoListObj) {
-    const fb = await scrapePinterestHtmlFallback(canonicalUrl);
+    const fb = htmlFb || await scrapePinterestHtmlFallback(canonicalUrl, pinId);
     if (fb) {
       fallbackHls = fb.hlsMasterUrl || '';
       fallbackMp4 = fb.directV720Url || '';
