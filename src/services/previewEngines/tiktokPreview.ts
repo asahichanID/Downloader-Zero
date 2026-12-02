@@ -4,8 +4,10 @@ import {
   resolveTikTokShortUrl,
   getCachedOrFetchTikTokData,
   getTikTokCdnCookieForUrl,
+  collectTikTokCandidateUrls,
   type TikTokResolveOptions
 } from '../server2/tiktok-s2.ts';
+export { collectTikTokCandidateUrls };
 import { buildMetadataSongHint } from '../songHints.ts';
 
 // Helper to format bytes

@@ -1,6 +1,6 @@
 import type { PlatformType, ServerMode, MediaFormat, MediaMetadata, AudioTrack, TeraboxFile, SongInfo } from '../types/index.ts';
 import * as cheerio from 'cheerio';
-import { extractTikTokPreview, resolveTikTokDownload } from './previewEngines/tiktokPreview.ts';
+import { extractTikTokPreview, resolveTikTokDownload, collectTikTokCandidateUrls } from './previewEngines/tiktokPreview.ts';
 import { scrapeTikTokServer2, resolveTikTokServer2, extractFirstHttpUrl } from './server2/tiktok-s2.ts';
 import { scrapeTwitterServer2 } from './server2/twitter-s2.ts';
 import {
@@ -31,6 +31,7 @@ import {
 export {
   resolveTikTokDownload,
   resolveTikTokServer2,
+  collectTikTokCandidateUrls,
   scrapeTikTokServer2,
   scrapeTwitterServer2,
   scrapeYouTubeServer2,

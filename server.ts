@@ -14,7 +14,7 @@ dns.setDefaultResultOrder?.('ipv4first');
 net.setDefaultAutoSelectFamily?.(false);
 import NodeID3 from 'node-id3';
 import ffmpegStaticPath from 'ffmpeg-static';
-import { extractMedia, detectPlatform, resolveTikTokDownload, resolveYouTubeServer2, resolveSpotifyFullAudioServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, checkNeoxrApiKeyStatus, isNeoxrKeyKnownLimited } from './src/services/scraper.ts';
+import { extractMedia, detectPlatform, resolveTikTokDownload, collectTikTokCandidateUrls, resolveYouTubeServer2, resolveSpotifyFullAudioServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, checkNeoxrApiKeyStatus, isNeoxrKeyKnownLimited } from './src/services/scraper.ts';
 import { getTikTokCdnCookieForUrl } from './src/services/server2/tiktok-s2.ts';
 import { detectSongFromAudioContent, getCachedSongResult, setCachedSongResult } from './src/services/songEngine.ts';
 import { buildMetadataSongHint } from './src/services/songHints.ts';
@@ -203,7 +203,7 @@ async function startServer() {
 
     const preferRefererFirst = Boolean(
       ref &&
-      /(minecnv|cnvmp3|savetube|tikwm|tikcdn|ssstik|snapcdn|terabox|1024tera)/i.test(candidateUrl)
+      /(minecnv|cnvmp3|savetube|tikwm|tikcdn|ssstik|snapcdn|tokcdn|\/aweme\/v1\/play|terabox|1024tera)/i.test(candidateUrl)
     );
 
     const cleanConfig = {
@@ -2442,7 +2442,7 @@ async function startServer() {
           ];
           for (const f of ordered) {
             pushCandidate(f.url, f.dashAudioUrl);
-            if (results.length >= 6) break;
+            if (results.length >= 8) break;
           }
         };
 
@@ -2485,22 +2485,20 @@ async function startServer() {
               } catch {}
             })());
 
-            if (reServer === 'auto') {
-              tasks.push((async () => {
-                try {
-                  const s2Alt = await resolveTikTokDownload(
-                    sourceUrl,
-                    ttFormatId,
-                    resTag,
-                    wantsMp3Output ? 'audio' : 'video',
-                    'server2',
-                    reKey,
-                    { forceRefresh: true, failedUrl }
-                  );
-                  pushCandidate(s2Alt.downloadUrl);
-                } catch {}
-              })());
-            }
+            tasks.push((async () => {
+              try {
+                const ttCandidates = await collectTikTokCandidateUrls(
+                  sourceUrl,
+                  ttFormatId,
+                  resTag,
+                  wantsMp3Output ? 'audio' : 'video',
+                  failedUrl
+                );
+                for (const u of ttCandidates) {
+                  pushCandidate(u);
+                }
+              } catch {}
+            })());
           }
 
           if (detected === 'youtube') {
@@ -2588,7 +2586,7 @@ async function startServer() {
           console.warn('[proxy-download] Multi-candidate re-resolution notice:', reErr);
         }
 
-        return results.slice(0, 6);
+        return results.slice(0, 8);
       };
 
       // Handle paired DASH Video + Audio MP4 remuxing (fast -c copy for preview, exact target resolution on download)
@@ -2715,9 +2713,13 @@ async function startServer() {
       // Fast non-destructive Original / multi-res CDN prepare probe (HEAD + lightweight Range: bytes=0-1023 fallback)
       if (isPrepareOnly && !wantsMp3Output) {
         const probeOriginalStream = async (candidateTarget: string): Promise<{ ok: boolean; size?: number }> => {
+          const isKnownSlowHost = /tikcdn\.io/i.test(candidateTarget);
+          const headTimeoutMs = isKnownSlowHost ? 2500 : 5000;
+          const rangeTimeoutMs = isKnownSlowHost ? 3000 : 6000;
+
           for (const cfg of getOrderedFetchConfigs(candidateTarget, platform)) {
             try {
-              const headRes = await fetchWithHeaderTimeout(candidateTarget, { ...cfg.headers }, 5000, 'HEAD');
+              const headRes = await fetchWithHeaderTimeout(candidateTarget, { ...cfg.headers }, headTimeoutMs, 'HEAD');
               if (headRes.ok) {
                 const ct = (headRes.headers.get('content-type') || '').toLowerCase();
                 if (!isNonMediaContentType(ct)) {
@@ -2728,7 +2730,12 @@ async function startServer() {
                   }
                 }
               }
-            } catch {}
+            } catch (err: any) {
+              const msg = err?.message || String(err);
+              if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|CERT_|ERR_TLS|TimeoutError|AbortError|timed?\s*out|UND_ERR_CONNECT_TIMEOUT/i.test(msg)) {
+                return { ok: false };
+              }
+            }
           }
 
           for (const cfg of getOrderedFetchConfigs(candidateTarget, platform)) {
@@ -2736,7 +2743,7 @@ async function startServer() {
               const rangeRes = await fetchWithHeaderTimeout(
                 candidateTarget,
                 { ...cfg.headers, Range: 'bytes=0-1023' },
-                6000,
+                rangeTimeoutMs,
                 'GET'
               );
               if (rangeRes.ok && rangeRes.body) {
@@ -2776,8 +2783,12 @@ async function startServer() {
                 clearWinningStrategy(candidateTarget);
                 try { await rangeRes.body?.cancel(); } catch {}
               }
-            } catch {
+            } catch (err: any) {
               clearWinningStrategy(candidateTarget);
+              const msg = err?.message || String(err);
+              if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|CERT_|ERR_TLS|TimeoutError|AbortError|timed?\s*out|UND_ERR_CONNECT_TIMEOUT/i.test(msg)) {
+                break;
+              }
             }
           }
           return { ok: false };
@@ -2867,11 +2878,14 @@ async function startServer() {
           return null;
         };
 
+        const isKnownSlowHost = /tikcdn\.io/i.test(candidateTarget);
+        const hasSourceFallback = Boolean(sourceUrl && /^https?:\/\//i.test(sourceUrl));
+
         for (let attemptIdx = 0; attemptIdx < orderedConfigs.length; attemptIdx++) {
           const cfg = orderedConfigs[attemptIdx];
           if (clientAborted) return null;
           try {
-            const timeoutMs = attemptIdx === 0 ? 10000 : 6000;
+            const timeoutMs = isKnownSlowHost ? 4000 : (attemptIdx === 0 ? 8000 : 5500);
             const okRes = await attemptSingleFetch(cfg, true, timeoutMs);
             consecutiveNetworkErrors = 0;
             if (okRes) return okRes;
@@ -2896,7 +2910,15 @@ async function startServer() {
             lastErrMsg = e?.message || String(e);
             console.warn('[proxy-download] Candidate fetch notice:', lastErrMsg);
             const isDnsOrConnectDead = /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|CERT_|ERR_TLS/i.test(lastErrMsg);
-            if (isDnsOrConnectDead || consecutiveNetworkErrors >= 2) {
+            const isTimeoutOrNetErr =
+              /TimeoutError|AbortError|timed?\s*out|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|ECONNRESET/i.test(lastErrMsg) ||
+              e?.name === 'TimeoutError' ||
+              e?.name === 'AbortError';
+            if (
+              isDnsOrConnectDead ||
+              (isTimeoutOrNetErr && attemptIdx === 0 && hasSourceFallback) ||
+              consecutiveNetworkErrors >= 2
+            ) {
               break;
             }
             if (attemptIdx < orderedConfigs.length - 1) {

@@ -104,14 +104,29 @@ export async function resolveTikTokShortUrl(rawUrl: string): Promise<string> {
     });
     if (res.url && res.url.startsWith('http') && !res.url.includes('/login')) {
       const cleaned = cleanTikTokUrl(res.url);
-      if (cleaned.includes('tiktok.com')) {
+      if (cleaned.includes('tiktok.com') && !/(?:vt|vm)\.tiktok\.com/i.test(cleaned)) {
         return storeShort(cleaned);
       }
     }
-    return extracted;
-  } catch {
-    return extracted;
-  }
+  } catch {}
+
+  try {
+    const manRes = await fetch(extracted, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: mobileHeaders,
+      signal: AbortSignal.timeout(4000)
+    });
+    const loc = manRes.headers.get('location') || '';
+    if (loc && loc.startsWith('http') && !loc.includes('/login')) {
+      const cleaned = cleanTikTokUrl(loc);
+      if (cleaned.includes('tiktok.com') && !/(?:vt|vm)\.tiktok\.com/i.test(cleaned)) {
+        return storeShort(cleaned);
+      }
+    }
+  } catch {}
+
+  return extracted;
 }
 
 export interface TikWMData {
@@ -392,7 +407,16 @@ async function fetchTikTokWebHtmlData(targetUrl: string, awemeId: string): Promi
         ? item.video.bitrateInfo
             .map((g: any) => {
               const urlList: string[] = Array.isArray(g?.PlayAddr?.UrlList) ? g.PlayAddr.UrlList : [];
+              const trueCdnUrl =
+                urlList.find(
+                  (u: string) =>
+                    typeof u === 'string' &&
+                    u.startsWith('http') &&
+                    !u.includes('webapp-prime.tiktok.com') &&
+                    !u.includes('/aweme/v1/play')
+                ) || '';
               const cookieFreeUrl =
+                trueCdnUrl ||
                 urlList.find((u: string) => typeof u === 'string' && u.startsWith('http') && !u.includes('webapp-prime.tiktok.com')) ||
                 '';
               const anyValidUrl =
@@ -419,7 +443,7 @@ async function fetchTikTokWebHtmlData(targetUrl: string, awemeId: string): Promi
         : [];
 
       const cookieFreeGears = bitrateGears.filter((g) => g.isCookieFree);
-      const gearPool = cookieFreeGears.length > 0 && !pageCookies ? cookieFreeGears : bitrateGears;
+      const gearPool = cookieFreeGears.length > 0 ? cookieFreeGears : bitrateGears;
       const h264Gears = gearPool.filter((g) => g.isH264);
       const topH264 = h264Gears[0];
       const topAny = gearPool[0];
@@ -577,11 +601,42 @@ async function fetchSSSTikData(targetUrl: string): Promise<TikWMData | null> {
     const rawPlay = (parsed.mSd?.[1] || parsed.mHd?.[1] || '').replace(/&amp;/g, '&');
     const rawHd = (parsed.mHd?.[1] || parsed.mSd?.[1] || '').replace(/&amp;/g, '&');
     const rawAudio = (parsed.mAudio?.[1] || '').replace(/&amp;/g, '&');
-    const decodedDirectStream = extractDirectPlayUrlFromSSSTikLink(rawAudio) || extractDirectPlayUrlFromSSSTikLink(rawHd) || extractDirectPlayUrlFromSSSTikLink(rawPlay);
+    const decodedDirectAudio = extractDirectPlayUrlFromSSSTikLink(rawAudio);
+    const decodedDirectVideo = extractDirectPlayUrlFromSSSTikLink(rawHd) || extractDirectPlayUrlFromSSSTikLink(rawPlay);
 
-    const playUrl = rawPlay || decodedDirectStream;
-    const hdUrl = rawHd || decodedDirectStream;
-    const audioUrl = decodedDirectStream || rawAudio;
+    const verifyUrlReachable = async (candidate: string): Promise<boolean> => {
+      if (!candidate) return false;
+      if (!candidate.includes('tikcdn.io')) return true;
+      try {
+        const probe = await fetch(candidate, {
+          method: 'GET',
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+            'Referer': 'https://ssstik.io/',
+            'Range': 'bytes=0-15'
+          },
+          signal: AbortSignal.timeout(1800)
+        });
+        const ok = probe.ok || probe.status === 206;
+        try { await probe.body?.cancel(); } catch {}
+        return ok;
+      } catch {
+        return false;
+      }
+    };
+
+    let playUrl = decodedDirectVideo || '';
+    let hdUrl = decodedDirectVideo || '';
+    const candidateVid = rawHd || rawPlay;
+    if (!playUrl && candidateVid && (await verifyUrlReachable(candidateVid))) {
+      playUrl = rawPlay || candidateVid;
+      hdUrl = rawHd || candidateVid;
+    }
+
+    let audioUrl = decodedDirectAudio || '';
+    if (!audioUrl && rawAudio && (await verifyUrlReachable(rawAudio))) {
+      audioUrl = rawAudio;
+    }
 
     if (hdUrl || playUrl || parsed.slideImgs.length > 0 || audioUrl) {
       const oembed = await oembedPromise;
@@ -612,6 +667,104 @@ async function fetchSSSTikData(targetUrl: string): Promise<TikWMData | null> {
     console.warn('[Server 2 TikTok] SSSTik fallback notice:', e);
   }
   return null;
+}
+
+/**
+ * Tier 1d: TikVideo / SnapCDN fast keyless scraper (returns direct cookie-free tiktokcdn-us.com + tokcdn.com HD + snapcdn.app MP3/MP4)
+ */
+async function fetchTikVideoAppData(targetUrl: string): Promise<TikWMData | null> {
+  try {
+    const oembedPromise = fetchTikTokOEmbedMeta(targetUrl);
+    const res = await fetch('https://tikvideo.app/api/ajaxSearch', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+        'X-Requested-With': 'XMLHttpRequest',
+        'Referer': 'https://tikvideo.app/en'
+      },
+      body: `q=${encodeURIComponent(targetUrl)}&lang=en`,
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json || json.status !== 'ok' || typeof json.data !== 'string') return null;
+
+    const html = json.data;
+    const anchors = [...html.matchAll(/<a[^>]+href="(https?:\/\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)].map((m) => ({
+      url: m[1].replace(/&amp;/g, '&'),
+      label: m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
+    }));
+
+    let hdUrl = '';
+    let playUrl = '';
+    let audioUrl = '';
+    const slideImgs: string[] = [];
+
+    const decodeSnapJwtUrl = (u: string): string => {
+      try {
+        const parsed = new URL(u);
+        const token = parsed.searchParams.get('token');
+        if (!token) return '';
+        const parts = token.split('.');
+        if (parts.length < 2) return '';
+        const payload = JSON.parse(decodeBase64Safe(parts[1]));
+        if (typeof payload?.url === 'string' && payload.url.startsWith('http')) {
+          return payload.url;
+        }
+      } catch {}
+      return '';
+    };
+
+    for (const a of anchors) {
+      if (!a.url || a.url.includes('tikvideo.app')) continue;
+      if (a.label.includes('mp3') || a.label.includes('audio')) {
+        if (!audioUrl) audioUrl = decodeSnapJwtUrl(a.url) || a.url;
+      } else if (a.label.includes('download image') || a.label.includes('photo')) {
+        slideImgs.push(a.url);
+      } else if (a.label.includes('mp4 hd') || a.label.includes('hd')) {
+        if (!hdUrl) hdUrl = a.url;
+      } else if (a.label.includes('mp4') || a.label.includes('download')) {
+        if (!playUrl || (!a.url.includes('dl.snapcdn.app') && playUrl.includes('dl.snapcdn.app'))) {
+          playUrl = a.url;
+        }
+      }
+    }
+
+    const vidAttr = html.match(/data-src="(https?:\/\/[^"]+)"/i)?.[1]?.replace(/&amp;/g, '&') || '';
+    if (!playUrl && vidAttr) playUrl = vidAttr;
+    if (!hdUrl) hdUrl = playUrl;
+    if (!playUrl) playUrl = hdUrl;
+
+    if (!hdUrl && !playUrl && !audioUrl && slideImgs.length === 0) return null;
+
+    const idMatch = html.match(/id="TikTokId"[^>]*value="(\d+)"/i)?.[1];
+    const titleRaw = html.match(/<h3>([\s\S]*?)<\/h3>/i)?.[1]?.replace(/<[^>]+>/g, '').trim() || '';
+    const coverRaw = html.match(/<div class="image-tik[^"]*">\s*<img[^>]+src="([^"]+)"/i)?.[1]?.replace(/&amp;/g, '&') || '';
+    const oembed = await oembedPromise;
+    const authorHandleMatch = oembed?.author_url?.match(/@([A-Za-z0-9._-]+)/);
+
+    return {
+      id: idMatch || extractTikTokAwemeId(targetUrl) || `tt-${Date.now()}`,
+      title: titleRaw || oembed?.title || (slideImgs.length > 0 ? 'TikTok Photo Slideshow' : 'Video TikTok'),
+      duration: 0,
+      play: playUrl || hdUrl,
+      hdplay: hdUrl || playUrl,
+      music: audioUrl || undefined,
+      cover: oembed?.thumbnail_url || coverRaw || slideImgs[0] || undefined,
+      images: slideImgs.length > 0 ? slideImgs : undefined,
+      author: {
+        id: '',
+        unique_id: authorHandleMatch?.[1] || '',
+        nickname: oembed?.author_name || 'Kreator TikTok',
+        avatar: ''
+      },
+      _sourceEngine: 'TikVideoApp'
+    };
+  } catch (e) {
+    console.warn('[Server 2 TikTok] TikVideoApp notice:', e);
+    return null;
+  }
 }
 
 /**
@@ -867,51 +1020,82 @@ export async function getCachedOrFetchTikTokData(
       return null;
     };
 
-    // 1. Race all rich primary sources concurrently (Web HTML + Official Feed + TikWM),
-    //    and auto-trigger SSSTik after 650ms (or sooner if Web HTML & Official Feed both miss)
-    //    so hanging TikWM never stalls extraction beyond ~1.2s.
+    const tryTikVideoApp = async (): Promise<TikWMData | null> => {
+      const tvData = await fetchTikVideoAppData(cleanedUrl);
+      if (isUsableResult(tvData)) {
+        storeCachedTikTokEntry(
+          [
+            tvData.id ? `id:${tvData.id}` : '',
+            awemeId ? `id:${awemeId}` : '',
+            `url:${cleanedUrl}`,
+            `url:${target}`
+          ],
+          tvData
+        );
+        return tvData;
+      }
+      return null;
+    };
+
+    const skipTikVideoApp = failedUrl.includes('dl.snapcdn.app') || failedUrl.includes('tokcdn.com');
+
+    // 1. Race cookie-free primary engines concurrently (TikWM + TikVideoApp + Official Feed),
+    //    and wake up WebHTML (after 750ms) & SSSTik (after 1150ms) so fast cookie-free CDNs always lead.
     const fastRacers: Array<Promise<TikWMData>> = [];
     let notifyPrimaryMissed: (() => void) | null = null;
     const primaryMissedPromise = new Promise<void>((resolve) => {
       notifyPrimaryMissed = resolve;
     });
 
-    const webHtmlPromise = tryWebHtml().then((r) => {
-      if (isUsableResult(r)) return r;
-      throw new Error('Web HTML unavailable');
-    });
-    fastRacers.push(webHtmlPromise);
+    const primaryEngines: Array<Promise<TikWMData>> = [];
 
-    const officialPromise = awemeId
-      ? tryOfficialFeed().then((r) => {
-          if (isUsableResult(r)) return r;
-          throw new Error('Official feed unavailable');
-        })
-      : Promise.reject(new Error('No awemeId'));
-
-    if (awemeId) {
-      fastRacers.push(officialPromise);
+    if (!skipTikwmInitially) {
+      const tikwmP = tryTikWM().then((r) => {
+        if (isUsableResult(r)) return r;
+        throw new Error('TikWM unavailable');
+      });
+      fastRacers.push(tikwmP);
+      primaryEngines.push(tikwmP);
     }
 
-    // Trigger immediate early wake-up for SSSTik once both Web HTML & Official Feed fail
-    void Promise.allSettled([webHtmlPromise, officialPromise]).then(() => {
+    if (!skipTikVideoApp) {
+      const tvP = tryTikVideoApp().then((r) => {
+        if (isUsableResult(r)) return r;
+        throw new Error('TikVideoApp unavailable');
+      });
+      fastRacers.push(tvP);
+      primaryEngines.push(tvP);
+    }
+
+    if (awemeId) {
+      const offP = tryOfficialFeed().then((r) => {
+        if (isUsableResult(r)) return r;
+        throw new Error('Official feed unavailable');
+      });
+      fastRacers.push(offP);
+      primaryEngines.push(offP);
+    }
+
+    void Promise.allSettled(primaryEngines).then(() => {
       notifyPrimaryMissed?.();
     });
 
-    if (!skipTikwmInitially) {
-      fastRacers.push(
-        tryTikWM().then((r) => {
-          if (isUsableResult(r)) return r;
-          throw new Error('TikWM unavailable');
-        })
-      );
-    }
+    fastRacers.push(
+      Promise.race([
+        primaryMissedPromise,
+        new Promise<void>((r) => setTimeout(r, 750))
+      ]).then(async () => {
+        const w = await tryWebHtml();
+        if (isUsableResult(w)) return w;
+        throw new Error('Web HTML unavailable');
+      })
+    );
 
     if (!skipSsstik) {
       fastRacers.push(
         Promise.race([
           primaryMissedPromise,
-          new Promise<void>((r) => setTimeout(r, 650))
+          new Promise<void>((r) => setTimeout(r, 1150))
         ]).then(async () => {
           const sss = await trySSSTik();
           if (sss) return sss;
@@ -926,10 +1110,14 @@ export async function getCachedOrFetchTikTokData(
       } catch {}
     }
 
-    // 2. Retry TikWM if skipped initially due to failedUrl match
+    // 2. Retry skipped fallback engines if primary racers all missed
     if (skipTikwmInitially) {
       const tikwmRes = await tryTikWM();
       if (isUsableResult(tikwmRes)) return tikwmRes;
+    }
+    if (skipTikVideoApp) {
+      const tvRes = await tryTikVideoApp();
+      if (isUsableResult(tvRes)) return tvRes;
     }
 
     if (lastError && !/Url parsing is failed|timeout|aborted/i.test(lastError)) {
@@ -1251,6 +1439,73 @@ export async function resolveTikTokServer2(
   }
 
   throw new Error('Server 2: Tidak dapat menemukan tautan unduhan video untuk resolusi yang dipilih.');
+}
+
+/**
+ * Multi-engine candidate URL collector for proxy CDN expiry & error recovery.
+ * Queries TikWM, TikVideoApp, WebHTML, OfficialFeed, and SSSTik concurrently and returns
+ * ordered distinct stream URLs (cookie-free CDNs prioritized first).
+ */
+export async function collectTikTokCandidateUrls(
+  url: string,
+  _formatId: string,
+  resolution: string,
+  type: string,
+  failedUrl = ''
+): Promise<string[]> {
+  const target = await resolveTikTokShortUrl(url);
+  const cleaned = cleanTikTokUrl(target);
+  const awemeId = extractTikTokAwemeId(cleaned) || extractTikTokAwemeId(target);
+  const isAudio = type === 'audio' || /audio|mp3/i.test(resolution);
+  const isPhotos = type === 'photos';
+  const preferSd = /720|480|360/i.test(resolution);
+
+  const settled = await Promise.allSettled([
+    fetchTikVideoAppData(cleaned),
+    queryTikWMPaced(cleaned, 'https://www.tikwm.com').then((j) => (j.code === 0 && j.data ? j.data : null)),
+    fetchTikTokWebHtmlData(cleaned, awemeId),
+    fetchSSSTikData(cleaned),
+    awemeId ? fetchOfficialTikTokFeed(awemeId).then((it) => convertOfficialFeedToTikWMData(it, awemeId)) : Promise.resolve(null)
+  ]);
+
+  const rawUrls: string[] = [];
+  const push = (u?: string) => {
+    const abs = ensureAbsoluteUrl(u);
+    if (!abs || !abs.startsWith('http')) return;
+    if (failedUrl && abs === failedUrl && !getTikTokCdnCookieForUrl(abs)) return;
+    rawUrls.push(abs);
+  };
+
+  for (const r of settled) {
+    if (r.status !== 'fulfilled' || !r.value) continue;
+    const d = r.value;
+    if (isPhotos && Array.isArray(d.images) && d.images.length > 0) {
+      d.images.forEach((im) => push(im));
+    } else if (isAudio) {
+      push(d.music);
+      push(d.music_info?.play);
+      push(d.play);
+      push(d.hdplay);
+    } else if (preferSd) {
+      push(d.play);
+      push(d.hdplay);
+      push(d.wmplay);
+    } else {
+      push(d.hdplay);
+      push(d.play);
+      push(d.wmplay);
+    }
+  }
+
+  const deduped = Array.from(new Set(rawUrls));
+  // Rank truly cookie-free CDN links ahead of aweme/v1/play and webapp-prime
+  const scoreUrl = (u: string): number => {
+    if (u.includes('webapp-prime.tiktok.com')) return 4;
+    if (u.includes('/aweme/v1/play')) return 3;
+    if (u.includes('dl.snapcdn.app')) return 2;
+    return 1;
+  };
+  return deduped.sort((a, b) => scoreUrl(a) - scoreUrl(b)).slice(0, 8);
 }
 
 /**
