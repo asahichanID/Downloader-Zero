@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { History, Search, Trash2, Clock, ArrowLeft } from 'lucide-react';
-import type { HistoryItem } from '../types/index.ts';
+import type { HistoryItem, UiMode } from '../types/index.ts';
 import { HistoryItemRow } from './HistoryItemRow.tsx';
 
 interface HistoryFullViewProps {
@@ -10,6 +10,7 @@ interface HistoryFullViewProps {
   onDownloadAgain: (item: HistoryItem) => void;
   onDelete: (id: string) => void;
   onClearAll: () => void;
+  uiMode?: UiMode;
 }
 
 export const HistoryFullView: React.FC<HistoryFullViewProps> = React.memo(({
@@ -18,8 +19,10 @@ export const HistoryFullView: React.FC<HistoryFullViewProps> = React.memo(({
   onPlay,
   onDownloadAgain,
   onDelete,
-  onClearAll
+  onClearAll,
+  uiMode = 'new'
 }) => {
+  const isNew = uiMode === 'new';
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedFilter, setSelectedFilter] = useState<string>('all');
   const [showClearConfirm, setShowClearConfirm] = useState<boolean>(false);
@@ -48,20 +51,24 @@ export const HistoryFullView: React.FC<HistoryFullViewProps> = React.memo(({
   ];
 
   return (
-    <div className="w-full space-y-4 pb-24">
+    <div className="w-full space-y-4 pb-24 pt-2">
       {/* View Header */}
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           <button
             type="button"
             onClick={onBackToHome}
-            className="w-8 h-8 rounded-full bg-white dark:bg-slate-900/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white flex items-center justify-center border border-slate-200 dark:border-white/10 active:scale-90 transition-transform duration-150 cursor-pointer"
+            className={`w-9 h-9 rounded-full flex items-center justify-center border active:scale-90 transition-transform duration-150 cursor-pointer ${
+              isNew
+                ? 'bg-white dark:bg-[#1f2937] hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                : 'w-8 h-8 bg-white dark:bg-slate-900/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white border-slate-200 dark:border-white/10'
+            }`}
             aria-label="Kembali ke Beranda"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div className="flex items-center gap-2">
-            <History className="w-5 h-5 text-sky-600 dark:text-cyan-400" />
+            <History className={`w-5 h-5 ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
             <h1 className="text-lg font-bold text-slate-900 dark:text-white">Semua Riwayat Unduhan</h1>
           </div>
         </div>
@@ -87,7 +94,11 @@ export const HistoryFullView: React.FC<HistoryFullViewProps> = React.memo(({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Cari judul atau platform..."
-            className="w-full h-11 pl-10 pr-4 bg-white dark:bg-[#0a183d]/90 border border-slate-300 dark:border-blue-500/25 rounded-2xl text-xs sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-sky-500 dark:focus:border-cyan-400 focus:ring-1 focus:ring-sky-500/30 dark:focus:ring-cyan-400/40"
+            className={
+              isNew
+                ? 'w-full h-11 pl-10 pr-4 bg-white dark:bg-[#1f2937] border border-slate-300 dark:border-slate-600 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-blue-600 dark:focus:border-blue-500 focus:ring-2 focus:ring-blue-600/15'
+                : 'w-full h-11 pl-10 pr-4 bg-white dark:bg-[#0a183d]/90 border border-slate-300 dark:border-blue-500/25 rounded-2xl text-xs sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-sky-500 dark:focus:border-cyan-400 focus:ring-1 focus:ring-sky-500/30 dark:focus:ring-cyan-400/40'
+            }
           />
         </div>
       )}
@@ -100,10 +111,14 @@ export const HistoryFullView: React.FC<HistoryFullViewProps> = React.memo(({
               key={p.id}
               type="button"
               onClick={() => setSelectedFilter(p.id)}
-              className={`py-1.5 px-3 rounded-full text-xs font-semibold whitespace-nowrap transition-colors duration-150 cursor-pointer ${
+              className={`py-1.5 px-3 text-xs font-semibold whitespace-nowrap transition-colors duration-150 cursor-pointer ${
+                isNew ? 'rounded-lg' : 'rounded-full'
+              } ${
                 selectedFilter === p.id
                   ? 'bg-blue-600 text-white shadow-sm'
-                  : 'bg-white dark:bg-[#0c1836] border border-slate-200 dark:border-blue-500/20 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  : isNew
+                    ? 'bg-white dark:bg-[#1f2937] border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    : 'bg-white dark:bg-[#0c1836] border border-slate-200 dark:border-blue-500/20 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               {p.label}
@@ -114,7 +129,11 @@ export const HistoryFullView: React.FC<HistoryFullViewProps> = React.memo(({
 
       {/* History Items List */}
       {filteredItems.length === 0 ? (
-        <div className="p-8 rounded-2xl bg-white dark:bg-[#0c1836]/60 border border-slate-200 dark:border-blue-500/15 shadow-xs shadow-slate-900/5 dark:shadow-none text-center flex flex-col items-center justify-center">
+        <div className={`p-8 rounded-2xl text-center flex flex-col items-center justify-center ${
+          isNew
+            ? 'bg-white dark:bg-[#1f2937] border border-slate-200 dark:border-slate-700'
+            : 'bg-white dark:bg-[#0c1836]/60 border border-slate-200 dark:border-blue-500/15 shadow-xs shadow-slate-900/5 dark:shadow-none'
+        }`}>
           <Clock className="w-8 h-8 text-slate-400 dark:text-slate-500 mb-2" />
           <p className="text-sm font-bold text-slate-800 dark:text-slate-300">
             {searchQuery ? 'Tidak ada hasil pencarian' : 'Belum ada riwayat'}
@@ -134,6 +153,7 @@ export const HistoryFullView: React.FC<HistoryFullViewProps> = React.memo(({
               onPlay={onPlay}
               onDownloadAgain={onDownloadAgain}
               onDelete={onDelete}
+              uiMode={uiMode}
             />
           ))}
         </div>
@@ -147,7 +167,11 @@ export const HistoryFullView: React.FC<HistoryFullViewProps> = React.memo(({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-white dark:bg-[#081530] border border-red-300 dark:border-red-500/40 p-5 shadow-2xl text-slate-900 dark:text-white text-center space-y-3 dz-animate-scale"
+            className={`w-full max-w-sm rounded-2xl sm:rounded-3xl p-5 shadow-2xl text-slate-900 dark:text-white text-center space-y-3 dz-animate-scale ${
+              isNew
+                ? 'bg-white dark:bg-[#1f2937] border border-slate-200 dark:border-slate-700'
+                : 'bg-white dark:bg-[#081530] border border-red-300 dark:border-red-500/40'
+            }`}
           >
             <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-950/80 border border-red-200 dark:border-red-500/30 text-red-600 dark:text-red-400 flex items-center justify-center mx-auto">
               <Trash2 className="w-6 h-6" />
@@ -181,3 +205,4 @@ export const HistoryFullView: React.FC<HistoryFullViewProps> = React.memo(({
     </div>
   );
 });
+

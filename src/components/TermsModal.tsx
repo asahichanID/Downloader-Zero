@@ -1,17 +1,21 @@
 import React, { useEffect } from 'react';
 import { X, ShieldCheck, FileText, Lock, AlertTriangle } from 'lucide-react';
+import type { UiMode } from '../types/index.ts';
 
 interface TermsModalProps {
   isOpen: boolean;
   onClose: () => void;
   defaultTab?: 'terms' | 'privacy';
+  uiMode?: UiMode;
 }
 
 export const TermsModal: React.FC<TermsModalProps> = React.memo(({
   isOpen,
   onClose,
-  defaultTab = 'terms'
+  defaultTab = 'terms',
+  uiMode = 'new'
 }) => {
+  const isNew = uiMode === 'new';
   const [activeTab, setActiveTab] = React.useState<'terms' | 'privacy'>(defaultTab);
 
   useEffect(() => {
@@ -39,21 +43,29 @@ export const TermsModal: React.FC<TermsModalProps> = React.memo(({
       aria-modal="true"
     >
       <div
-        className="relative w-full max-w-2xl max-h-[85vh] flex flex-col rounded-3xl p-6 sm:p-8 bg-white dark:bg-[#07132e] border border-slate-300 dark:border-slate-700/80 shadow-2xl shadow-slate-900/15 dark:shadow-black/85 text-slate-900 dark:text-white dz-animate-scale"
+        className={`relative w-full max-w-2xl max-h-[85vh] flex flex-col rounded-2xl sm:rounded-3xl p-6 sm:p-8 shadow-2xl text-slate-900 dark:text-white dz-animate-scale ${
+          isNew
+            ? 'bg-white dark:bg-[#1f2937] border border-slate-200 dark:border-slate-700'
+            : 'bg-white dark:bg-[#07132e] border border-slate-300 dark:border-slate-700/80 shadow-slate-900/15 dark:shadow-black/85'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800/80">
+        <div className={`flex items-center justify-between pb-4 border-b ${isNew ? 'border-slate-200 dark:border-slate-700' : 'border-slate-200 dark:border-slate-800/80'}`}>
           <div className="flex items-center gap-2.5">
-            <div className="h-8 w-8 rounded-xl bg-sky-100 dark:bg-cyan-950/60 border border-sky-300 dark:border-cyan-800/60 flex items-center justify-center text-cyan-600 dark:text-cyan-400">
+            <div className={`h-8 w-8 rounded-xl border flex items-center justify-center ${
+              isNew
+                ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400'
+                : 'bg-sky-100 dark:bg-cyan-950/60 border-sky-300 dark:border-cyan-800/60 text-cyan-600 dark:text-cyan-400'
+            }`}>
               <ShieldCheck className="h-4 w-4" />
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-white leading-tight">
-                Syarat, Ketentuan & Kebijakan
+                Syarat, Ketentuan &amp; Kebijakan
               </h2>
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                DownloaderZero (DZ) · Perlindungan Hak Cipta & Privasi
+                DownloaderZero (DZ) · Perlindungan Hak Cipta &amp; Privasi
               </span>
             </div>
           </div>
@@ -61,7 +73,7 @@ export const TermsModal: React.FC<TermsModalProps> = React.memo(({
           <button
             type="button"
             onClick={onClose}
-            className="h-8 w-8 rounded-xl flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white bg-slate-100 dark:bg-slate-900/60 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors"
+            className="h-8 w-8 rounded-xl flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
             aria-label="Tutup"
           >
             <X className="h-4 w-4" />
@@ -75,12 +87,14 @@ export const TermsModal: React.FC<TermsModalProps> = React.memo(({
             onClick={() => setActiveTab('terms')}
             className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-colors duration-150 cursor-pointer ${
               activeTab === 'terms'
-                ? 'bg-cyan-500 text-white shadow-sm shadow-black/30'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-900/40'
+                ? isNew
+                  ? 'bg-blue-600 text-white'
+                  : 'bg-cyan-500 text-white shadow-sm shadow-black/30'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800/60'
             }`}
           >
             <FileText className="h-3.5 w-3.5" />
-            <span>Syarat & Ketentuan (S&K)</span>
+            <span>Syarat &amp; Ketentuan (S&amp;K)</span>
           </button>
 
           <button
@@ -88,8 +102,10 @@ export const TermsModal: React.FC<TermsModalProps> = React.memo(({
             onClick={() => setActiveTab('privacy')}
             className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-colors duration-150 cursor-pointer ${
               activeTab === 'privacy'
-                ? 'bg-cyan-500 text-white shadow-sm shadow-black/30'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-900/40'
+                ? isNew
+                  ? 'bg-blue-600 text-white'
+                  : 'bg-cyan-500 text-white shadow-sm shadow-black/30'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800/60'
             }`}
           >
             <Lock className="h-3.5 w-3.5" />

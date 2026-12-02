@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { X, ShieldCheck, Info, Check } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import type { PlatformType } from '../types/index.ts';
+import type { PlatformType, UiMode } from '../types/index.ts';
 
 interface SupportedPlatformsModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSelectPlatform: (platform: PlatformType) => void;
+  uiMode?: UiMode;
 }
 
 interface PlatformCatalogItem {
@@ -143,8 +144,10 @@ const PLATFORM_CATALOG: PlatformCatalogItem[] = [
 export const SupportedPlatformsModal: React.FC<SupportedPlatformsModalProps> = React.memo(({
   isOpen,
   onClose,
-  onSelectPlatform
+  onSelectPlatform,
+  uiMode = 'new'
 }) => {
+  const isNew = uiMode === 'new';
   const [expandedId, setExpandedId] = useState<PlatformType | null>(null);
 
   useEffect(() => {
@@ -174,12 +177,18 @@ export const SupportedPlatformsModal: React.FC<SupportedPlatformsModalProps> = R
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-lg rounded-3xl bg-white dark:bg-[#081530] border border-slate-200 dark:border-blue-500/30 p-5 sm:p-6 shadow-2xl shadow-slate-900/20 dark:shadow-black/90 text-slate-900 dark:text-white max-h-[85vh] flex flex-col overflow-hidden dz-animate-scale"
+        className={`relative w-full max-w-lg p-5 sm:p-6 shadow-2xl text-slate-900 dark:text-white max-h-[85vh] flex flex-col overflow-hidden dz-animate-scale ${
+          isNew
+            ? 'rounded-2xl bg-white dark:bg-[#1f2937] border border-slate-200 dark:border-slate-700'
+            : 'rounded-3xl bg-white dark:bg-[#081530] border border-slate-200 dark:border-blue-500/30 shadow-slate-900/20 dark:shadow-black/90'
+        }`}
       >
           {/* Header */}
-          <div className="flex items-center justify-between pb-3.5 border-b border-slate-200 dark:border-blue-900/60 shrink-0">
+          <div className={`flex items-center justify-between pb-3.5 border-b shrink-0 ${
+            isNew ? 'border-slate-200 dark:border-slate-700' : 'border-slate-200 dark:border-blue-900/60'
+          }`}>
             <div className="flex items-center gap-2">
-              <div className="w-1.5 h-5 bg-blue-500 rounded-full" />
+              {!isNew && <div className="w-1.5 h-5 bg-blue-500 rounded-full" />}
               <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
                 Platform yang Didukung
               </h2>
@@ -187,7 +196,7 @@ export const SupportedPlatformsModal: React.FC<SupportedPlatformsModalProps> = R
             <button
               type="button"
               onClick={onClose}
-              className="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-900/80 hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white flex items-center justify-center border border-slate-200 dark:border-white/10 active:scale-95 transition-transform cursor-pointer"
+              className="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white flex items-center justify-center border border-slate-200 dark:border-white/10 active:scale-95 transition-transform cursor-pointer"
               aria-label="Tutup daftar platform"
             >
               <X className="w-4 h-4" />
@@ -205,13 +214,19 @@ export const SupportedPlatformsModal: React.FC<SupportedPlatformsModalProps> = R
                 {PLATFORM_CATALOG.map((p) => (
                   <div
                     key={p.id}
-                    className="rounded-2xl bg-slate-50 dark:bg-[#0c1a3a] border border-slate-200 dark:border-blue-500/20 p-3 flex flex-col items-center text-center"
+                    className={`rounded-2xl p-3 flex flex-col items-center text-center border ${
+                      isNew
+                        ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700'
+                        : 'bg-slate-50 dark:bg-[#0c1a3a] border-slate-200 dark:border-blue-500/20'
+                    }`}
                   >
                     {/* Logo: Tap to select platform */}
                     <button
                       type="button"
                       onClick={() => handleSelect(p.id)}
-                      className="rounded-2xl active:scale-95 transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:focus-visible:ring-cyan-400"
+                      className={`rounded-2xl active:scale-95 transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 ${
+                        isNew ? 'focus-visible:ring-blue-500' : 'focus-visible:ring-sky-500 dark:focus-visible:ring-cyan-400'
+                      }`}
                       title={`Pilih ${p.name}`}
                       aria-label={`Pilih platform ${p.name}`}
                     >
@@ -227,7 +242,11 @@ export const SupportedPlatformsModal: React.FC<SupportedPlatformsModalProps> = R
                     <button
                       type="button"
                       onClick={() => setExpandedId(p.id)}
-                      className="mt-1.5 w-full min-h-[28px] px-2 py-1 rounded-lg bg-white dark:bg-[#081530] hover:bg-sky-50 dark:hover:bg-[#102450] border border-slate-200 dark:border-blue-500/25 text-[11px] font-semibold text-sky-700 dark:text-cyan-300 flex items-center justify-center gap-1 active:scale-95 transition-colors cursor-pointer"
+                      className={`mt-1.5 w-full min-h-[28px] px-2 py-1 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1 active:scale-95 transition-colors cursor-pointer ${
+                        isNew
+                          ? 'bg-white dark:bg-[#1f2937] hover:bg-blue-50 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700 text-blue-600 dark:text-blue-400'
+                          : 'bg-white dark:bg-[#081530] hover:bg-sky-50 dark:hover:bg-[#102450] border-slate-200 dark:border-blue-500/25 text-sky-700 dark:text-cyan-300'
+                      }`}
                     >
                       <Info className="w-3 h-3 shrink-0" />
                       <span>Deskripsi</span>
@@ -255,14 +274,20 @@ export const SupportedPlatformsModal: React.FC<SupportedPlatformsModalProps> = R
                     exit={{ opacity: 0, scale: 0.94, y: 8 }}
                     transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
                     onClick={(e) => e.stopPropagation()}
-                    className="w-full max-h-full overflow-y-auto rounded-2xl bg-white dark:bg-[#0d2049] border border-sky-300 dark:border-cyan-400/50 p-4 sm:p-5 shadow-2xl shadow-slate-950/30 dark:shadow-black/90"
+                    className={`w-full max-h-full overflow-y-auto rounded-2xl border p-4 sm:p-5 shadow-2xl ${
+                      isNew
+                        ? 'bg-white dark:bg-[#1f2937] border-slate-300 dark:border-slate-600'
+                        : 'bg-white dark:bg-[#0d2049] border-sky-300 dark:border-cyan-400/50 shadow-slate-950/30 dark:shadow-black/90'
+                    }`}
                   >
                     <div className="flex items-start gap-3.5 sm:gap-4">
                       {/* Left: Logo acts as clickable Thumbnail */}
                       <button
                         type="button"
                         onClick={() => handleSelect(expandedPlatform.id)}
-                        className="shrink-0 rounded-2xl active:scale-95 transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:focus-visible:ring-cyan-400"
+                        className={`shrink-0 rounded-2xl active:scale-95 transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 ${
+                          isNew ? 'focus-visible:ring-blue-500' : 'focus-visible:ring-sky-500 dark:focus-visible:ring-cyan-400'
+                        }`}
                         title={`Pilih ${expandedPlatform.name}`}
                         aria-label={`Pilih ${expandedPlatform.name}`}
                       >
@@ -278,7 +303,7 @@ export const SupportedPlatformsModal: React.FC<SupportedPlatformsModalProps> = R
                           <button
                             type="button"
                             onClick={() => setExpandedId(null)}
-                            className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-900/80 hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0 cursor-pointer"
+                            className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0 cursor-pointer"
                             aria-label="Tutup deskripsi"
                           >
                             <X className="w-3.5 h-3.5" />
@@ -289,7 +314,7 @@ export const SupportedPlatformsModal: React.FC<SupportedPlatformsModalProps> = R
                           {expandedPlatform.desc}
                         </p>
 
-                        <p className="text-[11px] font-mono text-sky-700 dark:text-cyan-300">
+                        <p className={`text-[11px] font-mono ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-700 dark:text-cyan-300'}`}>
                           {expandedPlatform.formats}
                         </p>
 
@@ -319,8 +344,10 @@ export const SupportedPlatformsModal: React.FC<SupportedPlatformsModalProps> = R
           </div>
 
           {/* Footer Note */}
-          <div className="pt-3 border-t border-slate-200 dark:border-blue-900/60 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 shrink-0">
-            <span className="flex items-center gap-1.5 text-sky-600 dark:text-cyan-400 font-medium">
+          <div className={`pt-3 border-t flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 shrink-0 ${
+            isNew ? 'border-slate-200 dark:border-slate-700' : 'border-slate-200 dark:border-blue-900/60'
+          }`}>
+            <span className={`flex items-center gap-1.5 font-medium ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`}>
               <ShieldCheck className="w-4 h-4 shrink-0" />
               <span>Ketuk logo untuk memilih platform</span>
             </span>

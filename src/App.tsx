@@ -61,7 +61,8 @@ import type {
   HistoryItem,
   ServerMode,
   AudioTrack,
-  SongInfo
+  SongInfo,
+  UiMode
 } from './types/index.ts';
 
 const PRESERVED_SESSION_KEY = 'dz_preserved_session_v1';
@@ -313,34 +314,54 @@ export default function App() {
     };
   }, []);
 
-  // Theme setting with persistent localStorage
+  // UI Mode setting ('new' = Tampilan Baru non-neon, 'old' = Tampilan Lama pre-redesign)
+  const [uiMode, setUiMode] = useState<UiMode>(() => {
+    try {
+      const saved = localStorage.getItem('dz_ui_mode');
+      return saved === 'old' ? 'old' : 'new';
+    } catch {
+      return 'new';
+    }
+  });
+
+  // Theme setting with persistent localStorage (defaults to light/white mode)
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
+      const userSet = localStorage.getItem('dz_theme_user') === '1';
       const saved = localStorage.getItem('dz_theme');
-      return saved !== null ? saved === 'dark' : true;
+      return userSet && saved === 'dark';
     } catch {
-      return true;
+      return false;
     }
   });
 
   useEffect(() => {
     const root = document.documentElement;
+    root.setAttribute('data-ui-mode', uiMode);
     try {
-      localStorage.setItem('dz_theme', isDark ? 'dark' : 'light');
+      if (localStorage.getItem('dz_theme_user') === '1') {
+        localStorage.setItem('dz_theme', isDark ? 'dark' : 'light');
+      }
+      localStorage.setItem('dz_ui_mode', uiMode);
     } catch (e) {
       console.warn('Theme storage error:', e);
     }
 
+    const isNewUi = uiMode === 'new';
     if (isDark) {
       root.classList.add('dark');
       root.classList.remove('light');
-      document.body.className = 'bg-[#050B18] text-slate-100 antialiased min-h-screen selection:bg-cyan-500/30 selection:text-cyan-200';
+      document.body.className = isNewUi
+        ? 'bg-[#111827] text-slate-100 antialiased min-h-screen selection:bg-blue-500/30 selection:text-blue-200'
+        : 'bg-[#050B18] text-slate-100 antialiased min-h-screen selection:bg-cyan-500/30 selection:text-cyan-200';
     } else {
       root.classList.remove('dark');
       root.classList.add('light');
-      document.body.className = 'bg-[#f0f4fa] text-slate-900 antialiased min-h-screen selection:bg-cyan-500/30 selection:text-cyan-800';
+      document.body.className = isNewUi
+        ? 'bg-slate-50 text-slate-900 antialiased min-h-screen selection:bg-blue-500/20 selection:text-blue-900'
+        : 'bg-[#f0f4fa] text-slate-900 antialiased min-h-screen selection:bg-cyan-500/30 selection:text-cyan-800';
     }
-  }, [isDark]);
+  }, [isDark, uiMode]);
 
   // Server mode selection ('auto' | 'server1' | 'server2')
   const [serverMode, setServerMode] = useState<ServerMode>(() => {
@@ -2358,7 +2379,19 @@ export default function App() {
   const handleClosePlatformsModal = useCallback(() => setIsPlatformsModalOpen(false), []);
   const handleGoToHistory = useCallback(() => setActiveTab('riwayat'), []);
   const handleBackToBeranda = useCallback(() => setActiveTab('beranda'), []);
-  const handleToggleTheme = useCallback(() => setIsDark((prev) => !prev), []);
+  const handleToggleTheme = useCallback(() => {
+    setIsDark((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('dz_theme_user', '1');
+        localStorage.setItem('dz_theme', next ? 'dark' : 'light');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const handleChangeUiMode = useCallback((mode: UiMode) => setUiMode(mode), []);
   const handleOpenBannerSelector = useCallback(() => setIsBannerModalOpen(true), []);
   const handleCloseBannerSelector = useCallback(() => setIsBannerModalOpen(false), []);
 
@@ -2498,13 +2531,18 @@ export default function App() {
         : `Mengunduh ${ANIMATED_BANNER_CATALOG[activeBusyBannerEntry].name}`)
     : '';
 
+  const isNewUi = uiMode === 'new';
+
   return (
-    <div className="relative min-h-screen w-full bg-[#f0f4fa] dark:bg-[#050B18] text-slate-900 dark:text-slate-100 flex flex-col items-center overflow-x-hidden transition-colors duration-200">
+    <div className={`relative min-h-screen w-full text-slate-900 dark:text-slate-100 flex flex-col items-center overflow-x-hidden transition-colors duration-200 ${
+      isNewUi ? 'bg-slate-50 dark:bg-[#111827]' : 'bg-[#f0f4fa] dark:bg-[#050B18]'
+    }`}>
       {/* Top Banner (Spans 100% full-width across the screen) */}
-      <header className="w-full bg-[#f0f4fa] dark:bg-[#050B18]">
+      <header className={`w-full ${isNewUi ? 'bg-slate-50 dark:bg-[#111827]' : 'bg-[#f0f4fa] dark:bg-[#050B18]'}`}>
         <BannerDZ
           activeBanner={activeAnimatedBannerUrl ? activeBanner : 'default'}
           animatedBannerUrl={activeAnimatedBannerUrl}
+          uiMode={uiMode}
         />
       </header>
 
@@ -2550,12 +2588,16 @@ export default function App() {
                 }}
                 onClickDownload={handleExecuteActualDownload}
                 onBackToHome={handleBackFromPreview}
+                uiMode={uiMode}
               />
             </section>
           ) : (
-            <div className="space-y-5">
-              {/* URL Input Bar & Download CTA (Overlaps into bottom 10% of BannerDZ) */}
-              <section aria-label="Input Link Unduhan" className="-mt-10 sm:-mt-12 relative z-20">
+            <div className={isNewUi ? 'space-y-6 sm:space-y-7' : 'space-y-5'}>
+              {/* URL Input Bar & Download CTA */}
+              <section
+                aria-label="Input Link Unduhan"
+                className={`${isNewUi ? 'mt-9 sm:mt-8' : '-mt-10 sm:-mt-12'} relative z-20`}
+              >
                 <UrlInputCard
                   url={url}
                   setUrl={handleUrlChange}
@@ -2564,24 +2606,28 @@ export default function App() {
                   onClearError={handleClearError}
                   onDownloadClick={handleDownloadButtonClick}
                   isLoading={isLoading}
+                  uiMode={uiMode}
                 />
               </section>
 
-              {/* Platform yang didukung (7 platforms in 4 columns, exactly matching photo) */}
+              {/* Platform yang didukung */}
               <section aria-label="Platform yang didukung">
                 <PlatformCards
                   selectedPlatform={selectedPlatform}
                   onSelectPlatform={handleSelectPlatform}
                   onViewAll={handleOpenPlatformsModal}
+                  uiMode={uiMode}
                 />
               </section>
 
-              {/* Tip Promo Banner: "Download lebih cepat & mudah!" */}
-              <section aria-label="Tips Unduhan">
-                <TipPromoCard onTap={handleTipCardTap} />
-              </section>
+              {/* Tip Promo Banner (shown only in old mode; new mode keeps home screen super clean) */}
+              {!isNewUi && (
+                <section aria-label="Tips Unduhan">
+                  <TipPromoCard onTap={handleTipCardTap} uiMode={uiMode} />
+                </section>
+              )}
 
-              {/* Riwayat Download: 3 Latest items only or clean empty state (NO dummy data!) */}
+              {/* Riwayat Download */}
               <section aria-label="Riwayat Unduhan">
                 <HistorySection
                   items={historyItems}
@@ -2589,6 +2635,7 @@ export default function App() {
                   onPlay={handlePlayItem}
                   onDownloadAgain={handleDownloadAgain}
                   onDelete={handleDeleteHistory}
+                  uiMode={uiMode}
                 />
               </section>
             </div>
@@ -2604,6 +2651,7 @@ export default function App() {
             onDownloadAgain={handleDownloadAgain}
             onDelete={handleDeleteHistory}
             onClearAll={handleClearAllHistory}
+            uiMode={uiMode}
           />
         )}
 
@@ -2617,6 +2665,8 @@ export default function App() {
             <SettingsFullView
               isDark={isDark}
               onToggleTheme={handleToggleTheme}
+              uiMode={uiMode}
+              onChangeUiMode={handleChangeUiMode}
               onBackToHome={handleBackToBeranda}
               onOpenTerms={handleOpenTerms}
               onClearHistory={handleClearAllHistory}
@@ -2645,6 +2695,7 @@ export default function App() {
         onChangeTab={handleChangeTab}
         historyCount={historyItems.length}
         locked={isBusy}
+        uiMode={uiMode}
       />
 
       {/* MODAL 1: Format & Quality Selector (Triggered when pressing Download) */}
@@ -2684,6 +2735,7 @@ export default function App() {
           }}
           onBackToFormatSelect={handleBackToFormatSelect}
           onCompleteFinish={finishInstantDownloadReset}
+          uiMode={uiMode}
         />
       )}
 
@@ -2719,6 +2771,7 @@ export default function App() {
         isOpen={isPlatformsModalOpen}
         onClose={handleClosePlatformsModal}
         onSelectPlatform={handleSelectPlatform}
+        uiMode={uiMode}
       />
 
       {/* MODAL 5: Terms of Service & Privacy */}
@@ -2726,6 +2779,7 @@ export default function App() {
         isOpen={isTermsOpen}
         onClose={handleCloseTerms}
         defaultTab={termsDefaultTab}
+        uiMode={uiMode}
       />
 
       {/* MODAL 6: Banner Animasi Selector (Floating modal triggered by 3-line hamburger in Settings) */}
@@ -2736,6 +2790,7 @@ export default function App() {
         onSelectBanner={handleSelectBanner}
         banners={bannerAssets}
         onDownloadBanner={handleDownloadBanner}
+        uiMode={uiMode}
       />
     </div>
   );

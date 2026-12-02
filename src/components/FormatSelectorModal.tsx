@@ -21,7 +21,7 @@ import {
   FileCheck,
   RefreshCw
 } from 'lucide-react';
-import type { MediaMetadata, MediaFormat, MediaType, SongInfo } from '../types/index.ts';
+import type { MediaMetadata, MediaFormat, MediaType, SongInfo, UiMode } from '../types/index.ts';
 import { formatDuration, formatBytes, formatCount } from '../services/scraper.ts';
 
 export type InstantModalStage = 'select' | 'processing' | 'completed' | 'error';
@@ -60,6 +60,7 @@ interface FormatSelectorModalProps {
   onRetrySongDetect?: () => void;
   onBackToFormatSelect?: () => void;
   onCompleteFinish?: () => void;
+  uiMode?: UiMode;
 }
 
 export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.memo(({
@@ -87,9 +88,11 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
   instantSongLoading = false,
   onRetrySongDetect,
   onBackToFormatSelect,
-  onCompleteFinish
+  onCompleteFinish,
+  uiMode = 'new'
 }) => {
   if (!isOpen) return null;
+  const isNew = uiMode === 'new';
 
   // Video formats available from metadata or defaults
   const videoFormats = media.formats.filter((f) => f.type === 'video');
@@ -553,10 +556,16 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-md sm:max-w-lg rounded-3xl bg-white dark:bg-[#081530] border border-slate-200 dark:border-blue-500/30 p-5 sm:p-6 shadow-2xl shadow-slate-900/20 dark:shadow-black/95 text-slate-900 dark:text-white max-h-[85vh] flex flex-col overflow-hidden my-auto dz-animate-scale"
+        className={`relative w-full max-w-md sm:max-w-lg p-5 sm:p-6 shadow-2xl text-slate-900 dark:text-white max-h-[85vh] flex flex-col overflow-hidden my-auto dz-animate-scale ${
+          isNew
+            ? 'rounded-2xl bg-white dark:bg-[#1f2937] border border-slate-200 dark:border-slate-700'
+            : 'rounded-3xl bg-white dark:bg-[#081530] border border-slate-200 dark:border-blue-500/30 shadow-slate-900/20 dark:shadow-black/95'
+        }`}
       >
           {/* Header */}
-          <div className="flex items-center justify-between pb-3.5 border-b border-slate-200 dark:border-blue-900/60">
+          <div className={`flex items-center justify-between pb-3.5 border-b ${
+            isNew ? 'border-slate-200 dark:border-slate-700' : 'border-slate-200 dark:border-blue-900/60'
+          }`}>
             <div className="min-w-0 pr-2">
               <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 {activeStage === 'processing' ? (
@@ -568,7 +577,7 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                 ) : instantDownload ? (
                   <Zap className="w-4 h-4 text-emerald-500 dark:text-emerald-400 shrink-0" />
                 ) : (
-                  <Sparkles className="w-4 h-4 text-sky-600 dark:text-cyan-400 shrink-0" />
+                  <Sparkles className={`w-4 h-4 shrink-0 ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
                 )}
                 <span className="truncate">
                   {activeStage === 'processing'
@@ -586,7 +595,7 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                               : 'Pilih Format & Kualitas'}
                 </span>
               </h2>
-              <p className="text-xs text-slate-500 dark:text-blue-200/70 mt-0.5">
+              <p className={`text-xs mt-0.5 ${isNew ? 'text-slate-500 dark:text-slate-400' : 'text-slate-500 dark:text-blue-200/70'}`}>
                 {activeStage === 'processing'
                   ? 'Mengunduh & memverifikasi berkas media asli'
                   : activeStage === 'completed'
@@ -616,7 +625,7 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
               <button
                 type="button"
                 onClick={handleDismiss}
-                className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-900/80 hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white flex items-center justify-center border border-slate-200 dark:border-white/10 active:scale-90 transition-transform duration-150 cursor-pointer shrink-0"
+                className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white flex items-center justify-center border border-slate-200 dark:border-white/10 active:scale-90 transition-transform duration-150 cursor-pointer shrink-0"
                 aria-label="Tutup panel format"
               >
                 <X className="w-4 h-4" />
@@ -627,7 +636,11 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
           {activeStage === 'processing' ? (
             <div className="py-5 space-y-5">
               {/* Compact Media Summary */}
-              <div className="flex items-center gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-[#0c1e42] border border-slate-200 dark:border-blue-500/25">
+              <div className={`flex items-center gap-3 p-3 rounded-2xl border ${
+                isNew
+                  ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700'
+                  : 'bg-slate-50 dark:bg-[#0c1e42] border-slate-200 dark:border-blue-500/25'
+              }`}>
                 <div className="relative w-20 h-14 rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-900 shrink-0 border border-slate-200 dark:border-white/10">
                   {isSpotify && (!resolvedThumbnail || resolvedThumbnail.includes('favicon')) ? (
                     <div className="w-full h-full flex items-center justify-center bg-black">
@@ -647,8 +660,8 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                       className="w-full h-full object-cover"
                     />
                   ) : (
-                    <div className="w-full h-full flex items-center justify-center bg-blue-950">
-                      <Film className="w-6 h-6 text-cyan-400" />
+                    <div className="w-full h-full flex items-center justify-center bg-slate-800">
+                      <Film className={`w-6 h-6 ${isNew ? 'text-blue-400' : 'text-cyan-400'}`} />
                     </div>
                   )}
                   {displayDuration && (
@@ -659,7 +672,9 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-sky-600 dark:text-cyan-400">
+                    <span className={`text-[10px] font-bold uppercase tracking-wider ${
+                      isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'
+                    }`}>
                       {media.platform}
                     </span>
                     {instantSelectedLabel && (
@@ -671,29 +686,37 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                   <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate mt-0.5">
                     {media.title || 'Tautan Media'}
                   </p>
-                  <p className="text-[11px] text-slate-500 dark:text-blue-200/60 truncate">
+                  <p className={`text-[11px] truncate ${isNew ? 'text-slate-500 dark:text-slate-400' : 'text-slate-500 dark:text-blue-200/60'}`}>
                     {media.author || 'Sedang Memproses'}
                   </p>
                 </div>
               </div>
 
               {/* In-Place Progress Indicator */}
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#050e24] border border-slate-200 dark:border-blue-900/60 space-y-3">
+              <div className={`p-4 rounded-2xl border space-y-3 ${
+                isNew
+                  ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700'
+                  : 'bg-slate-50 dark:bg-[#050e24] border-slate-200 dark:border-blue-900/60'
+              }`}>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <Loader2 className="w-5 h-5 text-sky-600 dark:text-cyan-400 animate-spin shrink-0" />
+                    <Loader2 className={`w-5 h-5 animate-spin shrink-0 ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
                     <span className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">
                       {instantStatusText || 'Mengambil hasil dari server...'}
                     </span>
                   </div>
-                  <span className="text-xs sm:text-sm font-extrabold font-mono text-sky-600 dark:text-cyan-400 shrink-0">
+                  <span className={`text-xs sm:text-sm font-extrabold font-mono shrink-0 ${
+                    isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'
+                  }`}>
                     {Math.max(0, Math.min(100, Math.round(instantProgress)))}%
                   </span>
                 </div>
 
                 <div className="w-full h-3 rounded-full bg-slate-200 dark:bg-slate-800/90 overflow-hidden p-0.5">
                   <div
-                    className="h-full rounded-full bg-gradient-to-r from-blue-600 via-cyan-500 to-emerald-400 transition-all duration-200"
+                    className={`h-full rounded-full transition-all duration-200 ${
+                      isNew ? 'bg-blue-600 dark:bg-blue-500' : 'bg-gradient-to-r from-blue-600 via-cyan-500 to-emerald-400'
+                    }`}
                     style={{ width: `${Math.max(4, Math.min(100, instantProgress))}%` }}
                   />
                 </div>
@@ -735,7 +758,7 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
 
                   {/* Downloaded File Statistics */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0c1e42] border border-slate-200/80 dark:border-blue-500/20 text-center">
+                    <div className={`p-2.5 rounded-xl border text-center ${isNew ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700' : 'bg-slate-50 dark:bg-[#0c1e42] border-slate-200/80 dark:border-blue-500/20'}`}>
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
                         Kualitas
                       </span>
@@ -743,15 +766,15 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                         {statsRes}
                       </span>
                     </div>
-                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0c1e42] border border-slate-200/80 dark:border-blue-500/20 text-center">
+                    <div className={`p-2.5 rounded-xl border text-center ${isNew ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700' : 'bg-slate-50 dark:bg-[#0c1e42] border-slate-200/80 dark:border-blue-500/20'}`}>
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
                         Ukuran File
                       </span>
-                      <span className="text-xs font-extrabold font-mono text-sky-600 dark:text-cyan-400 mt-0.5 block truncate">
+                      <span className={`text-xs font-extrabold font-mono mt-0.5 block truncate ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`}>
                         {statsSize}
                       </span>
                     </div>
-                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0c1e42] border border-slate-200/80 dark:border-blue-500/20 text-center">
+                    <div className={`p-2.5 rounded-xl border text-center ${isNew ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700' : 'bg-slate-50 dark:bg-[#0c1e42] border-slate-200/80 dark:border-blue-500/20'}`}>
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
                         Format
                       </span>
@@ -760,22 +783,26 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                         {statsExt}
                       </span>
                     </div>
-                    <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0c1e42] border border-slate-200/80 dark:border-blue-500/20 text-center">
+                    <div className={`p-2.5 rounded-xl border text-center ${isNew ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700' : 'bg-slate-50 dark:bg-[#0c1e42] border-slate-200/80 dark:border-blue-500/20'}`}>
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
                         {statsElapsed ? 'Waktu Proses' : 'Durasi'}
                       </span>
                       <span className="text-xs font-extrabold font-mono text-slate-900 dark:text-white mt-0.5 inline-flex items-center gap-1">
-                        <Clock className="w-3 h-3 text-sky-500 dark:text-cyan-400" />
+                        <Clock className={`w-3 h-3 ${isNew ? 'text-blue-500 dark:text-blue-400' : 'text-sky-500 dark:text-cyan-400'}`} />
                         {statsElapsed || displayDuration || '-'}
                       </span>
                     </div>
                   </div>
 
                   {/* Media Engagement Statistics */}
-                  <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-blue-800/60 rounded-2xl bg-slate-50/90 dark:bg-[#091635]/90 border border-slate-200 dark:border-blue-500/20">
+                  <div className={`grid grid-cols-3 divide-x rounded-2xl border ${
+                    isNew
+                      ? 'divide-slate-200 dark:divide-slate-700 bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700'
+                      : 'divide-slate-200 dark:divide-blue-800/60 bg-slate-50/90 dark:bg-[#091635]/90 border-slate-200 dark:border-blue-500/20'
+                  }`}>
                     <div className="py-2.5 px-2 flex flex-col items-center text-center gap-0.5">
                       <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                        <Eye className="w-3 h-3 text-sky-600 dark:text-cyan-400" />
+                        <Eye className={`w-3 h-3 ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
                         Views
                       </span>
                       <span className="text-xs sm:text-sm font-extrabold tabular-nums text-slate-900 dark:text-white">
@@ -803,11 +830,15 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                   </div>
 
                   {/* Unified Video Audio Song Recognition Card */}
-                  <div className="p-3.5 rounded-2xl bg-gradient-to-br from-sky-50/90 via-indigo-50/60 to-cyan-50/80 dark:from-[#0c1e45] dark:via-[#0b193c] dark:to-[#081b38] border border-sky-200/90 dark:border-cyan-500/25 space-y-2">
+                  <div className={`p-3.5 rounded-2xl border space-y-2 ${
+                    isNew
+                      ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700'
+                      : 'bg-gradient-to-br from-sky-50/90 via-indigo-50/60 to-cyan-50/80 dark:from-[#0c1e45] dark:via-[#0b193c] dark:to-[#081b38] border-sky-200/90 dark:border-cyan-500/25'
+                  }`}>
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
-                        <Music className="w-3.5 h-3.5 text-sky-600 dark:text-cyan-400" />
-                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-cyan-300">
+                        <Music className={`w-3.5 h-3.5 ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
+                        <span className={`text-[11px] font-extrabold uppercase tracking-wider ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-700 dark:text-cyan-300'}`}>
                           Lagu dari Isi Video
                         </span>
                       </div>
@@ -815,7 +846,11 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                         <button
                           type="button"
                           onClick={onRetrySongDetect}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/80 dark:bg-slate-900/60 hover:bg-white dark:hover:bg-slate-800 border border-sky-200 dark:border-cyan-500/30 text-[10px] font-bold text-sky-700 dark:text-cyan-300 cursor-pointer transition-colors"
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-bold cursor-pointer transition-colors ${
+                            isNew
+                              ? 'bg-white dark:bg-[#1f2937] hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700 text-blue-600 dark:text-blue-400'
+                              : 'bg-white/80 dark:bg-slate-900/60 hover:bg-white dark:hover:bg-slate-800 border-sky-200 dark:border-cyan-500/30 text-sky-700 dark:text-cyan-300'
+                          }`}
                         >
                           <RefreshCw className="w-2.5 h-2.5" />
                           <span>Pindai Audio</span>
@@ -825,7 +860,7 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
 
                     {instantSongLoading ? (
                       <div className="flex items-center gap-2.5 py-1">
-                        <Loader2 className="w-4 h-4 text-sky-600 dark:text-cyan-400 animate-spin shrink-0" />
+                        <Loader2 className={`w-4 h-4 animate-spin shrink-0 ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
                         <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
                           Mengenali judul lagu dari isi audio video...
                         </span>
@@ -837,10 +872,12 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                             src={effectiveSong.cover}
                             alt={effectiveSong.title}
                             referrerPolicy="no-referrer"
-                            className="w-11 h-11 rounded-xl object-cover border border-sky-200 dark:border-white/15 shrink-0"
+                            className="w-11 h-11 rounded-xl object-cover border border-slate-200 dark:border-white/15 shrink-0"
                           />
                         ) : (
-                          <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-sky-500 to-cyan-500 flex items-center justify-center text-white shrink-0 shadow-sm">
+                          <div className={`w-11 h-11 rounded-xl flex items-center justify-center text-white shrink-0 shadow-sm ${
+                            isNew ? 'bg-blue-600' : 'bg-gradient-to-br from-sky-500 to-cyan-500'
+                          }`}>
                             <Disc className="w-5 h-5" />
                           </div>
                         )}
@@ -873,7 +910,11 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                   <button
                     type="button"
                     onClick={handleDismiss}
-                    className="w-full py-3.5 rounded-full bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 text-white font-bold text-sm shadow-lg shadow-emerald-500/25 active:scale-[0.98] transition-transform cursor-pointer"
+                    className={`w-full py-3.5 text-white font-bold text-sm active:scale-[0.98] transition-transform cursor-pointer ${
+                      isNew
+                        ? 'rounded-xl bg-emerald-600 hover:bg-emerald-500'
+                        : 'rounded-full bg-gradient-to-r from-emerald-500 to-cyan-500 hover:from-emerald-400 hover:to-cyan-400 shadow-lg shadow-emerald-500/25'
+                    }`}
                   >
                     Selesai &amp; Tutup
                   </button>
@@ -898,7 +939,11 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                 <button
                   type="button"
                   onClick={() => onBackToFormatSelect?.()}
-                  className="flex-1 py-3.5 px-4 rounded-full bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md shadow-blue-600/25 active:scale-[0.98] transition-transform cursor-pointer"
+                  className={`flex-1 py-3.5 px-4 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 active:scale-[0.98] transition-transform cursor-pointer ${
+                    isNew
+                      ? 'rounded-xl bg-blue-600 hover:bg-blue-700'
+                      : 'rounded-full bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 shadow-md shadow-blue-600/25'
+                  }`}
                 >
                   <RotateCcw className="w-4 h-4" />
                   <span>Pilih Kualitas Lain</span>
@@ -906,7 +951,11 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                 <button
                   type="button"
                   onClick={onClose}
-                  className="py-3.5 px-5 rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-[#0c1e42] dark:hover:bg-[#132a5c] text-slate-700 dark:text-slate-200 font-bold text-xs sm:text-sm border border-slate-200 dark:border-blue-500/30 active:scale-[0.98] transition-transform cursor-pointer"
+                  className={`py-3.5 px-5 font-bold text-xs sm:text-sm border active:scale-[0.98] transition-transform cursor-pointer ${
+                    isNew
+                      ? 'rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#111827] dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                      : 'rounded-full bg-slate-100 hover:bg-slate-200 dark:bg-[#0c1e42] dark:hover:bg-[#132a5c] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-blue-500/30'
+                  }`}
                 >
                   Tutup
                 </button>
@@ -917,7 +966,11 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
           {/* Scrollable Content */}
           <div className="overflow-y-auto space-y-4 py-3.5 pr-1">
             {/* Media Preview Card */}
-            <div className="flex items-center gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-[#0c1e42] border border-slate-200 dark:border-blue-500/25">
+            <div className={`flex items-center gap-3 p-3 rounded-2xl border ${
+              isNew
+                ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700'
+                : 'bg-slate-50 dark:bg-[#0c1e42] border-slate-200 dark:border-blue-500/25'
+            }`}>
               <div className="relative w-20 h-14 rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-900 shrink-0 border border-slate-200 dark:border-white/10">
                 {isSpotify && (!resolvedThumbnail || resolvedThumbnail.includes('favicon')) ? (
                   <div className="w-full h-full flex items-center justify-center bg-black">
@@ -950,8 +1003,8 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                     }}
                   />
                 ) : (
-                  <div className="w-full h-full flex items-center justify-center bg-blue-950">
-                    <Film className="w-6 h-6 text-cyan-400" />
+                  <div className="w-full h-full flex items-center justify-center bg-slate-800">
+                    <Film className={`w-6 h-6 ${isNew ? 'text-blue-400' : 'text-cyan-400'}`} />
                   </div>
                 )}
                 {displayDuration && (
@@ -961,13 +1014,15 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                 )}
               </div>
               <div className="min-w-0 flex-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-sky-600 dark:text-cyan-400 block">
+                <span className={`text-[10px] font-bold uppercase tracking-wider block ${
+                  isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'
+                }`}>
                   {media.platform}
                 </span>
                 <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
                   {media.title || 'Tautan Media'}
                 </p>
-                <p className="text-[11px] text-slate-500 dark:text-blue-200/60 truncate mt-0.5">
+                <p className={`text-[11px] truncate mt-0.5 ${isNew ? 'text-slate-500 dark:text-slate-400' : 'text-slate-500 dark:text-blue-200/60'}`}>
                   {media.author || 'Konten Siap Unduh'}
                 </p>
               </div>
@@ -979,13 +1034,19 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2 block">
                   Tipe Unduhan
                 </label>
-                <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-100 dark:bg-[#050e24] border border-slate-200 dark:border-blue-900/60">
+                <div className={`grid grid-cols-2 gap-2 p-1 rounded-xl border ${
+                  isNew
+                    ? 'bg-slate-100 dark:bg-[#111827] border-slate-200 dark:border-slate-700'
+                    : 'rounded-2xl bg-slate-100 dark:bg-[#050e24] border-slate-200 dark:border-blue-900/60'
+                }`}>
                   <button
                     type="button"
                     onClick={() => onChangeType('video')}
-                    className={`py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 text-xs sm:text-sm font-bold transition-colors duration-150 cursor-pointer ${
+                    className={`py-2.5 px-3 rounded-lg flex items-center justify-center gap-2 text-xs sm:text-sm font-bold transition-colors duration-150 cursor-pointer ${
                       selectedType === 'video'
-                        ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30 ring-1 ring-cyan-400'
+                        ? isNew
+                          ? 'bg-blue-600 text-white'
+                          : 'rounded-xl bg-blue-600 text-white shadow-md shadow-blue-600/30 ring-1 ring-cyan-400'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
@@ -995,9 +1056,11 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                   <button
                     type="button"
                     onClick={() => onChangeType('audio')}
-                    className={`py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 text-xs sm:text-sm font-bold transition-colors duration-150 cursor-pointer ${
+                    className={`py-2.5 px-3 rounded-lg flex items-center justify-center gap-2 text-xs sm:text-sm font-bold transition-colors duration-150 cursor-pointer ${
                       selectedType === 'audio'
-                        ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30 ring-1 ring-emerald-400'
+                        ? isNew
+                          ? 'bg-emerald-600 text-white'
+                          : 'rounded-xl bg-emerald-600 text-white shadow-md shadow-emerald-600/30 ring-1 ring-emerald-400'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
@@ -1010,7 +1073,11 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
 
             {/* Quality / File Info Content */}
             {isTerabox ? (
-              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#0c1a3a]/70 border border-slate-200 dark:border-blue-900/60 text-xs text-slate-600 dark:text-slate-300">
+              <div className={`p-3.5 rounded-2xl border text-xs text-slate-600 dark:text-slate-300 ${
+                isNew
+                  ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700'
+                  : 'bg-slate-50 dark:bg-[#0c1a3a]/70 border-slate-200 dark:border-blue-900/60'
+              }`}>
                 TeraBox mengunduh berkas asli langsung dari cloud tanpa opsi pemilihan resolusi.
               </div>
             ) : effectiveType === 'video' ? (
@@ -1050,10 +1117,14 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                             key={fmt.id}
                             type="button"
                             onClick={() => onSelectVideoRes(resLabel)}
-                            className={`p-3 rounded-2xl border text-left transition-colors duration-150 active:scale-[0.98] cursor-pointer relative ${
+                            className={`p-3 rounded-xl border text-left transition-colors duration-150 active:scale-[0.98] cursor-pointer relative ${
                               isSelected
-                                ? 'bg-sky-50 dark:bg-[#102450] border-sky-500 dark:border-cyan-400 ring-1 ring-sky-500/40 dark:ring-cyan-400/50 shadow-md shadow-sky-500/15 dark:shadow-cyan-500/20'
-                                : 'bg-slate-50 dark:bg-[#0c1a3a]/70 border-slate-200 dark:border-blue-900/60 hover:border-sky-400 dark:hover:border-blue-600/60 hover:bg-slate-100 dark:hover:bg-[#0c1e42]'
+                                ? isNew
+                                  ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-500 dark:border-blue-400'
+                                  : 'rounded-2xl bg-sky-50 dark:bg-[#102450] border-sky-500 dark:border-cyan-400 ring-1 ring-sky-500/40 dark:ring-cyan-400/50 shadow-md shadow-sky-500/15 dark:shadow-cyan-500/20'
+                                : isNew
+                                  ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+                                  : 'rounded-2xl bg-slate-50 dark:bg-[#0c1a3a]/70 border-slate-200 dark:border-blue-900/60 hover:border-sky-400 dark:hover:border-blue-600/60 hover:bg-slate-100 dark:hover:bg-[#0c1e42]'
                             }`}
                           >
                             <div className="flex items-center justify-between">
@@ -1061,12 +1132,14 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                                 {resLabel}
                               </span>
                               {isSelected && (
-                                <div className="w-4 h-4 rounded-full bg-sky-600 dark:bg-cyan-400 text-white dark:text-black flex items-center justify-center">
+                                <div className={`w-4 h-4 rounded-full flex items-center justify-center ${
+                                  isNew ? 'bg-blue-600 text-white' : 'bg-sky-600 dark:bg-cyan-400 text-white dark:text-black'
+                                }`}>
                                   <Check className="w-2.5 h-2.5 stroke-[3]" />
                                 </div>
                               )}
                             </div>
-                            <span className="text-[11px] text-slate-500 dark:text-blue-200/70 block mt-1 truncate">
+                            <span className={`text-[11px] block mt-1 truncate ${isNew ? 'text-slate-500 dark:text-slate-400' : 'text-slate-500 dark:text-blue-200/70'}`}>
                               {detailText}
                             </span>
                           </button>
@@ -1101,10 +1174,14 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                               key={fmt.id}
                               type="button"
                               onClick={() => onSelectVideoRes(resLabel)}
-                              className={`p-3 rounded-2xl border text-left transition-colors duration-150 active:scale-[0.98] cursor-pointer relative ${
+                              className={`p-3 rounded-xl border text-left transition-colors duration-150 active:scale-[0.98] cursor-pointer relative ${
                                 isSelected
-                                  ? 'bg-sky-50 dark:bg-[#102450] border-sky-500 dark:border-cyan-400 ring-1 ring-sky-500/40 dark:ring-cyan-400/50 shadow-md shadow-sky-500/15 dark:shadow-cyan-500/20'
-                                  : 'bg-slate-50 dark:bg-[#0c1a3a]/70 border-slate-200 dark:border-blue-900/60 hover:border-sky-400 dark:hover:border-blue-600/60 hover:bg-slate-100 dark:hover:bg-[#0c1e42]'
+                                  ? isNew
+                                    ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-500 dark:border-blue-400'
+                                    : 'rounded-2xl bg-sky-50 dark:bg-[#102450] border-sky-500 dark:border-cyan-400 ring-1 ring-sky-500/40 dark:ring-cyan-400/50 shadow-md shadow-sky-500/15 dark:shadow-cyan-500/20'
+                                  : isNew
+                                    ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+                                    : 'rounded-2xl bg-slate-50 dark:bg-[#0c1a3a]/70 border-slate-200 dark:border-blue-900/60 hover:border-sky-400 dark:hover:border-blue-600/60 hover:bg-slate-100 dark:hover:bg-[#0c1e42]'
                               }`}
                             >
                               <div className="flex items-center justify-between">
@@ -1112,12 +1189,14 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                                   {resLabel}
                                 </span>
                                 {isSelected && (
-                                  <div className="w-4 h-4 rounded-full bg-sky-600 dark:bg-cyan-400 text-white dark:text-black flex items-center justify-center">
+                                  <div className={`w-4 h-4 rounded-full flex items-center justify-center ${
+                                    isNew ? 'bg-blue-600 text-white' : 'bg-sky-600 dark:bg-cyan-400 text-white dark:text-black'
+                                  }`}>
                                     <Check className="w-2.5 h-2.5 stroke-[3]" />
                                   </div>
                                 )}
                               </div>
-                              <span className="text-[11px] text-slate-500 dark:text-blue-200/70 block mt-1 truncate">
+                              <span className={`text-[11px] block mt-1 truncate ${isNew ? 'text-slate-500 dark:text-slate-400' : 'text-slate-500 dark:text-blue-200/70'}`}>
                                 {badgeText}
                               </span>
                             </button>
@@ -1132,10 +1211,14 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                             key={preset.id}
                             type="button"
                             onClick={() => onSelectVideoRes(preset.resolution)}
-                            className={`p-3 rounded-2xl border text-left transition-colors duration-150 active:scale-[0.98] cursor-pointer relative ${
+                            className={`p-3 rounded-xl border text-left transition-colors duration-150 active:scale-[0.98] cursor-pointer relative ${
                               isSelected
-                                ? 'bg-sky-50 dark:bg-[#102450] border-sky-500 dark:border-cyan-400 ring-1 ring-sky-500/40 dark:ring-cyan-400/50 shadow-md shadow-sky-500/15 dark:shadow-cyan-500/20'
-                                : 'bg-slate-50 dark:bg-[#0c1a3a]/70 border-slate-200 dark:border-blue-900/60 hover:border-sky-400 dark:hover:border-blue-600/60 hover:bg-slate-100 dark:hover:bg-[#0c1e42]'
+                                ? isNew
+                                  ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-500 dark:border-blue-400'
+                                  : 'rounded-2xl bg-sky-50 dark:bg-[#102450] border-sky-500 dark:border-cyan-400 ring-1 ring-sky-500/40 dark:ring-cyan-400/50 shadow-md shadow-sky-500/15 dark:shadow-cyan-500/20'
+                                : isNew
+                                  ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+                                  : 'rounded-2xl bg-slate-50 dark:bg-[#0c1a3a]/70 border-slate-200 dark:border-blue-900/60 hover:border-sky-400 dark:hover:border-blue-600/60 hover:bg-slate-100 dark:hover:bg-[#0c1e42]'
                             }`}
                           >
                             <div className="flex items-center justify-between">
@@ -1143,12 +1226,14 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                                 {preset.resolution}
                               </span>
                               {isSelected && (
-                                <div className="w-4 h-4 rounded-full bg-sky-600 dark:bg-cyan-400 text-white dark:text-black flex items-center justify-center">
+                                <div className={`w-4 h-4 rounded-full flex items-center justify-center ${
+                                  isNew ? 'bg-blue-600 text-white' : 'bg-sky-600 dark:bg-cyan-400 text-white dark:text-black'
+                                }`}>
                                   <Check className="w-2.5 h-2.5 stroke-[3]" />
                                 </div>
                               )}
                             </div>
-                            <span className="text-[11px] text-slate-500 dark:text-blue-200/70 block mt-1 truncate">
+                            <span className={`text-[11px] block mt-1 truncate ${isNew ? 'text-slate-500 dark:text-slate-400' : 'text-slate-500 dark:text-blue-200/70'}`}>
                               {estSz ? `${preset.badge} · ${estSz}` : preset.badge}
                             </span>
                           </button>
@@ -1168,10 +1253,14 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                       <button
                         type="button"
                         onClick={() => onSelectVideoRes('Original')}
-                        className={`${spanFull ? 'col-span-2 ' : ''}p-3 rounded-2xl border text-left transition-colors duration-150 active:scale-[0.98] cursor-pointer relative ${
+                        className={`${spanFull ? 'col-span-2 ' : ''}p-3 rounded-xl border text-left transition-colors duration-150 active:scale-[0.98] cursor-pointer relative ${
                           isSelectedOriginal
-                            ? 'bg-emerald-50 dark:bg-[#0d2b2a] border-emerald-500 dark:border-emerald-400 ring-1 ring-emerald-500/40 dark:ring-emerald-400/50 shadow-md shadow-emerald-500/15 dark:shadow-emerald-500/20'
-                            : 'bg-slate-50 dark:bg-[#0c1a3a]/70 border-slate-200 dark:border-blue-900/60 hover:border-emerald-400 dark:hover:border-emerald-500/60 hover:bg-slate-100 dark:hover:bg-[#0c1e42]'
+                            ? isNew
+                              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 dark:border-emerald-400'
+                              : 'rounded-2xl bg-emerald-50 dark:bg-[#0d2b2a] border-emerald-500 dark:border-emerald-400 ring-1 ring-emerald-500/40 dark:ring-emerald-400/50 shadow-md shadow-emerald-500/15 dark:shadow-emerald-500/20'
+                            : isNew
+                              ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+                              : 'rounded-2xl bg-slate-50 dark:bg-[#0c1a3a]/70 border-slate-200 dark:border-blue-900/60 hover:border-emerald-400 dark:hover:border-emerald-500/60 hover:bg-slate-100 dark:hover:bg-[#0c1e42]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1.5">
@@ -1190,7 +1279,7 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                             </div>
                           )}
                         </div>
-                        <span className="text-[11px] text-slate-500 dark:text-blue-200/70 block mt-1 truncate">
+                        <span className={`text-[11px] block mt-1 truncate ${isNew ? 'text-slate-500 dark:text-slate-400' : 'text-slate-500 dark:text-blue-200/70'}`}>
                           {`Tanpa encode · Kualitas & FPS asli${origEstSz ? ` · ${origEstSz}` : ''}`}
                         </span>
                       </button>
@@ -1212,10 +1301,14 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
                         key={preset.id}
                         type="button"
                         onClick={() => onSelectAudioQuality(preset.id)}
-                        className={`w-full p-3 rounded-2xl border text-left flex items-center justify-between transition-colors duration-150 active:scale-[0.98] cursor-pointer ${
+                        className={`w-full p-3 rounded-xl border text-left flex items-center justify-between transition-colors duration-150 active:scale-[0.98] cursor-pointer ${
                           isSelected
-                            ? 'bg-emerald-50 dark:bg-[#0f2d2b] border-emerald-500 dark:border-emerald-400 ring-1 ring-emerald-500/40 dark:ring-emerald-400/50 shadow-md shadow-emerald-500/15 dark:shadow-emerald-500/20'
-                            : 'bg-slate-50 dark:bg-[#0c1a3a]/70 border-slate-200 dark:border-blue-900/60 hover:border-emerald-400 dark:hover:border-emerald-600/60 hover:bg-slate-100 dark:hover:bg-[#0c1e42]'
+                            ? isNew
+                              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 dark:border-emerald-400'
+                              : 'rounded-2xl bg-emerald-50 dark:bg-[#0f2d2b] border-emerald-500 dark:border-emerald-400 ring-1 ring-emerald-500/40 dark:ring-emerald-400/50 shadow-md shadow-emerald-500/15 dark:shadow-emerald-500/20'
+                            : isNew
+                              ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+                              : 'rounded-2xl bg-slate-50 dark:bg-[#0c1a3a]/70 border-slate-200 dark:border-blue-900/60 hover:border-emerald-400 dark:hover:border-emerald-600/60 hover:bg-slate-100 dark:hover:bg-[#0c1e42]'
                         }`}
                       >
                         <div className="flex items-center gap-3">
@@ -1245,15 +1338,19 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
           </div>
 
           {/* Confirm Button */}
-          <div className="pt-3 border-t border-slate-200 dark:border-blue-900/60">
+          <div className={`pt-3 border-t ${isNew ? 'border-slate-200 dark:border-slate-700' : 'border-slate-200 dark:border-blue-900/60'}`}>
             <button
               type="button"
               disabled={isDownloading}
               onClick={handleStartDownload}
-              className={`w-full py-4 rounded-full text-white font-bold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg active:scale-[0.98] transition-colors duration-150 cursor-pointer disabled:opacity-50 ${
-                instantDownload
-                  ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:from-emerald-400 hover:via-teal-400 hover:to-cyan-400 shadow-emerald-600/30'
-                  : 'bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 shadow-blue-600/30'
+              className={`w-full text-white font-bold text-sm sm:text-base flex items-center justify-center gap-2 active:scale-[0.98] transition-colors duration-150 cursor-pointer disabled:opacity-50 ${
+                isNew
+                  ? instantDownload
+                    ? 'py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500'
+                    : 'py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700'
+                  : instantDownload
+                    ? 'py-4 rounded-full bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:from-emerald-400 hover:via-teal-400 hover:to-cyan-400 shadow-lg shadow-emerald-600/30'
+                    : 'py-4 rounded-full bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 shadow-lg shadow-blue-600/30'
               }`}
             >
               {instantDownload ? (

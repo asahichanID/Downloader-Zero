@@ -1,11 +1,35 @@
 import React from 'react';
-import { Zap, ChevronRight } from 'lucide-react';
+import { Zap, ChevronRight, Clipboard } from 'lucide-react';
+import type { UiMode } from '../types/index.ts';
 
 interface TipPromoCardProps {
   onTap?: () => void;
+  uiMode?: UiMode;
 }
 
-export const TipPromoCard: React.FC<TipPromoCardProps> = React.memo(({ onTap }) => {
+export const TipPromoCard: React.FC<TipPromoCardProps> = React.memo(({ onTap, uiMode = 'new' }) => {
+  if (uiMode === 'new') {
+    return (
+      <button
+        type="button"
+        onClick={onTap}
+        className="w-full rounded-xl bg-white dark:bg-[#1f2937] border border-slate-200 dark:border-slate-700/80 px-3.5 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+            <Clipboard className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+              Sudah menyalin tautan? Ketuk di sini untuk tempel cepat
+            </p>
+          </div>
+        </div>
+        <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+      </button>
+    );
+  }
+
   return (
     <div
       onClick={onTap}
@@ -27,7 +51,7 @@ export const TipPromoCard: React.FC<TipPromoCardProps> = React.memo(({ onTap }) 
       {/* Text Content */}
       <div className="flex-1 min-w-0">
         <h4 className="text-sm font-bold text-slate-900 dark:text-white tracking-tight truncate">
-          Download lebih cepat & mudah!
+          Download lebih cepat &amp; mudah!
         </h4>
         <p className="text-xs text-slate-600 dark:text-blue-200/80 truncate mt-0.5 font-medium">
           Salin link, lalu tekan tombol Download
@@ -41,3 +65,4 @@ export const TipPromoCard: React.FC<TipPromoCardProps> = React.memo(({ onTap }) 
     </div>
   );
 });
+

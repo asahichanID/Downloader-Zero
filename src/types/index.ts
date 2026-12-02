@@ -4,6 +4,8 @@ export type ServerMode = 'auto' | 'server1' | 'server2';
 
 export type MediaType = 'video' | 'audio' | 'photos';
 
+export type UiMode = 'new' | 'old';
+
 
 export interface AudioTrack {
   id: string;

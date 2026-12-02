@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useCallback } from 'react';
 import { Download } from 'lucide-react';
 import bannerImage from '../assets/images/banner_dz.png';
 import type { BannerOptionId } from '../services/bannerStorage.ts';
+import type { UiMode } from '../types/index.ts';
 
 const BANNER_IMAGE_CDN = 'https://cdn.jsdelivr.net/gh/asahichanID/media@main/banner_dz.png';
 const FADE_OUT_LEAD_SEC = 0.72;
@@ -10,11 +11,13 @@ const FADE_DURATION_MS = 500;
 interface BannerDZProps {
   activeBanner?: BannerOptionId;
   animatedBannerUrl?: string | null;
+  uiMode?: UiMode;
 }
 
 export const BannerDZ: React.FC<BannerDZProps> = React.memo(({
   activeBanner = 'default',
-  animatedBannerUrl = null
+  animatedBannerUrl = null,
+  uiMode = 'new'
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const isLoopingRef = useRef<boolean>(false);
@@ -128,13 +131,27 @@ export const BannerDZ: React.FC<BannerDZProps> = React.memo(({
     }
   }, [performSmoothLoopReset]);
 
+  const isNew = uiMode === 'new';
+
   return (
-    <div className="relative w-full overflow-hidden select-none bg-[#f0f4fa] dark:bg-[#050B18] dz-contain-card">
+    <div
+      className={`relative w-full overflow-hidden select-none dz-contain-card ${
+        isNew ? 'bg-slate-50 dark:bg-[#111827]' : 'bg-[#f0f4fa] dark:bg-[#050B18]'
+      }`}
+    >
       {/* Background Media Container (Full-width edge-to-edge) */}
-      <div className="relative w-full h-[270px] sm:h-[320px] md:h-[360px] lg:h-[400px] overflow-hidden">
-        {/* Banner Media Layer (Zero per-frame maskImage cost on live video; bottom gradient handles fade cleanly) */}
+      <div
+        className={`relative w-full overflow-hidden ${
+          isNew
+            ? 'h-[36vh] min-h-[260px] max-h-[360px] sm:h-[300px] md:h-[330px] lg:h-[350px]'
+            : 'h-[270px] sm:h-[320px] md:h-[360px] lg:h-[400px]'
+        }`}
+      >
+        {/* Banner Media Layer */}
         <div
-          className={`absolute inset-0 w-full h-full ${showAnimatedVideo ? 'bg-[#050B18]' : ''}`}
+          className={`absolute inset-0 w-full h-full ${
+            showAnimatedVideo ? (isNew ? 'bg-[#111827]' : 'bg-[#050B18]') : ''
+          }`}
         >
           {showAnimatedVideo && animatedBannerUrl ? (
             <video
@@ -182,45 +199,77 @@ export const BannerDZ: React.FC<BannerDZProps> = React.memo(({
           )}
         </div>
 
-        {/* Ambient Dark-Blue Gradient Overlay (Zero blend-mode readback cost) */}
-        <div className="absolute inset-0 bg-gradient-to-r from-[#050B18]/90 via-[#050B18]/45 to-blue-950/15 pointer-events-none" />
+        {/* Gradient Overlay */}
+        {isNew ? (
+          <div className="absolute inset-0 bg-gradient-to-r from-slate-950/80 via-slate-950/35 to-slate-950/10 pointer-events-none" />
+        ) : (
+          <div className="absolute inset-0 bg-gradient-to-r from-[#050B18]/90 via-[#050B18]/45 to-blue-950/15 pointer-events-none" />
+        )}
 
         {/* Bottom 5% Gradient Fade: Fades down smoothly to active theme background */}
         <div
-          className="absolute inset-x-0 -bottom-[1px] h-[6%] min-h-[16px] max-h-[22px] bg-gradient-to-b from-transparent via-[#f0f4fa]/75 to-[#f0f4fa] dark:via-[#050B18]/75 dark:to-[#050B18] pointer-events-none"
+          className={`absolute inset-x-0 -bottom-[1px] h-[6%] min-h-[16px] max-h-[22px] bg-gradient-to-b from-transparent pointer-events-none ${
+            isNew
+              ? 'via-slate-50/75 to-slate-50 dark:via-[#111827]/75 dark:to-[#111827]'
+              : 'via-[#f0f4fa]/75 to-[#f0f4fa] dark:via-[#050B18]/75 dark:to-[#050B18]'
+          }`}
           aria-hidden="true"
         />
-        {/* 1.5px subpixel seam-eliminator ensuring zero border/line in production */}
+        {/* 1.5px subpixel seam-eliminator */}
         <div
-          className="absolute inset-x-0 -bottom-[1px] h-[1.5px] bg-[#f0f4fa] dark:bg-[#050B18] pointer-events-none"
+          className={`absolute inset-x-0 -bottom-[1px] h-[1.5px] pointer-events-none ${
+            isNew ? 'bg-slate-50 dark:bg-[#111827]' : 'bg-[#f0f4fa] dark:bg-[#050B18]'
+          }`}
           aria-hidden="true"
         />
 
-        {/* Brand Lockup Overlay (Title/Subtitle top-left, Download logo bottom-left) */}
-        <div className="absolute inset-0 max-w-4xl mx-auto px-4 sm:px-6 pointer-events-none flex flex-col justify-between pt-6 sm:pt-9 pb-14 sm:pb-16">
+        {/* Brand Lockup Overlay */}
+        <div className={`absolute inset-0 max-w-4xl mx-auto px-4 sm:px-6 pointer-events-none flex flex-col justify-between ${
+          isNew ? 'pt-5 sm:pt-7 pb-6 sm:pb-8' : 'pt-6 sm:pt-8 pb-12 sm:pb-14'
+        }`}>
           {/* Top-Left: DownloaderZero + Subtitle */}
           <div className="max-w-[280px] sm:max-w-sm pointer-events-auto">
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white drop-shadow-md">
-              Downloader<span className="text-cyan-400">Zero</span>
-            </h1>
+            {isNew ? (
+              <>
+                <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white drop-shadow-sm">
+                  Downloader<span className="text-blue-300">Zero</span>
+                </h1>
+                <p className="text-xs sm:text-sm font-medium text-slate-100/90 mt-1 leading-snug">
+                  Download video, musik &amp; foto dengan mudah
+                </p>
+              </>
+            ) : (
+              <>
+                <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white drop-shadow-md">
+                  Downloader<span className="text-cyan-400">Zero</span>
+                </h1>
 
-            <p className="text-xs sm:text-sm font-medium text-blue-100/90 mt-1 leading-snug">
-              Download Video &amp; Audio
-              <br />
-              Dari berbagai platform
-            </p>
+                <p className="text-xs sm:text-sm font-medium text-blue-100/90 mt-1 leading-snug">
+                  Download Video &amp; Audio
+                  <br />
+                  Dari berbagai platform
+                </p>
+              </>
+            )}
           </div>
 
-          {/* Bottom-Left: Blue Download Icon Badge */}
+          {/* Bottom-Left: Download Icon Badge */}
           <div className="pointer-events-auto">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-cyan-500 p-0.5 shadow-lg shadow-blue-500/35 flex items-center justify-center">
-              <div className="w-full h-full rounded-[14px] bg-[#0c245c]/90 flex items-center justify-center">
-                <Download className="w-6 h-6 text-white stroke-[2.5]" />
+            {isNew ? (
+              <div className="w-11 h-11 rounded-xl bg-blue-600 shadow-md flex items-center justify-center">
+                <Download className="w-5 h-5 text-white stroke-[2.5]" />
               </div>
-            </div>
+            ) : (
+              <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-cyan-500 p-0.5 shadow-lg shadow-blue-500/35 flex items-center justify-center">
+                <div className="w-full h-full rounded-[14px] bg-[#0c245c]/90 flex items-center justify-center">
+                  <Download className="w-6 h-6 text-white stroke-[2.5]" />
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
     </div>
   );
 });
+

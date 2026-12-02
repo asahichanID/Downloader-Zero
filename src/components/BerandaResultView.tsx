@@ -25,7 +25,7 @@ import {
   Disc3,
   RefreshCw
 } from 'lucide-react';
-import type { MediaMetadata, MediaFormat, TeraboxFile, AudioTrack, ServerMode } from '../types/index.ts';
+import type { MediaMetadata, MediaFormat, TeraboxFile, AudioTrack, ServerMode, UiMode } from '../types/index.ts';
 import { formatCount } from '../services/scraper.ts';
 
 export type BerandaStage = 'idle' | 'preparing' | 'preview' | 'downloading' | 'completed';
@@ -61,6 +61,7 @@ interface BerandaResultViewProps {
   onDetectSong?: () => void;
   onClickDownload: () => void;
   onBackToHome: () => void;
+  uiMode?: UiMode;
 }
 
 const formatSecs = (s: number) => {
@@ -80,6 +81,7 @@ interface AudioPreviewCardProps {
   playTrigger?: number;
   isPreviewClip?: boolean;
   onPlayingStateChange?: (playing: boolean) => void;
+  isNew?: boolean;
 }
 
 const AudioPreviewCard: React.FC<AudioPreviewCardProps> = React.memo(({
@@ -91,7 +93,8 @@ const AudioPreviewCard: React.FC<AudioPreviewCardProps> = React.memo(({
   fallbackDuration,
   playTrigger = 0,
   isPreviewClip = false,
-  onPlayingStateChange
+  onPlayingStateChange,
+  isNew = true
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const lastTickRef = useRef<number>(0);
@@ -202,8 +205,16 @@ const AudioPreviewCard: React.FC<AudioPreviewCardProps> = React.memo(({
   };
 
   return (
-    <div className="relative rounded-2xl sm:rounded-3xl overflow-hidden bg-white dark:bg-[#091738] border border-slate-200 dark:border-blue-500/25 shadow-xl shadow-slate-900/10 dark:shadow-black/60 dz-contain-card">
-      <div className="relative z-10 p-4 sm:p-6 bg-gradient-to-br from-emerald-50/60 via-white to-sky-50/60 dark:from-[#0b1f48] dark:via-[#091738] dark:to-[#07132e] space-y-5">
+    <div className={`relative rounded-2xl overflow-hidden border dz-contain-card ${
+      isNew
+        ? 'bg-white dark:bg-[#1f2937] border-slate-200 dark:border-slate-700 shadow-sm'
+        : 'sm:rounded-3xl bg-white dark:bg-[#091738] border-slate-200 dark:border-blue-500/25 shadow-xl shadow-slate-900/10 dark:shadow-black/60'
+    }`}>
+      <div className={`relative z-10 p-4 sm:p-6 space-y-5 ${
+        isNew
+          ? 'bg-white dark:bg-[#1f2937]'
+          : 'bg-gradient-to-br from-emerald-50/60 via-white to-sky-50/60 dark:from-[#0b1f48] dark:via-[#091738] dark:to-[#07132e]'
+      }`}>
         <div className="flex items-center gap-4">
           <div className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden bg-slate-200 dark:bg-slate-900 ring-1 ring-black/10 dark:ring-white/15 shrink-0 shadow-lg">
             {thumbnail ? (
@@ -304,8 +315,10 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   songLoading = false,
   onDetectSong,
   onClickDownload,
-  onBackToHome
+  onBackToHome,
+  uiMode = 'new'
 }) => {
+  const isNew = uiMode === 'new';
   const media = prepared?.media;
   const format = prepared?.format;
 
@@ -467,7 +480,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
       <div className="w-full py-6 sm:py-10 space-y-6 dz-animate-enter">
         <div className="flex flex-col items-center text-center space-y-5 max-w-md mx-auto">
           {displayThumbnail ? (
-            <div className="relative w-28 h-20 rounded-2xl overflow-hidden shadow-xl ring-1 ring-slate-900/10 dark:ring-white/15">
+            <div className="relative w-28 h-20 rounded-2xl overflow-hidden shadow-lg ring-1 ring-slate-900/10 dark:ring-white/15">
               <img
                 src={displayThumbnail}
                 alt={displayTitle || 'Media'}
@@ -476,17 +489,21 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                 className="w-full h-full object-cover opacity-80"
               />
               <div className="absolute inset-0 bg-slate-950/45 flex items-center justify-center">
-                <Loader2 className="w-7 h-7 text-cyan-400 animate-spin" />
+                <Loader2 className={`w-7 h-7 animate-spin ${isNew ? 'text-blue-400' : 'text-cyan-400'}`} />
               </div>
             </div>
           ) : (
-            <div className="w-16 h-16 rounded-2xl bg-sky-100 dark:bg-blue-600/20 border border-sky-300 dark:border-cyan-400/40 flex items-center justify-center">
-              <Loader2 className="w-8 h-8 text-sky-600 dark:text-cyan-400 animate-spin" />
+            <div className={`w-16 h-16 rounded-2xl border flex items-center justify-center ${
+              isNew
+                ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800'
+                : 'bg-sky-100 dark:bg-blue-600/20 border-sky-300 dark:border-cyan-400/40'
+            }`}>
+              <Loader2 className={`w-8 h-8 animate-spin ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
             </div>
           )}
 
           <div className="space-y-1.5">
-            <p className="text-xs font-semibold text-sky-600 dark:text-cyan-400">
+            <p className={`text-xs font-semibold ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`}>
               {platformLabel} · {format?.resolution || format?.quality || 'Memproses'}
             </p>
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white line-clamp-2 text-balance">
@@ -500,11 +517,13 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
           <div className="w-full space-y-2 pt-1">
             <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
               <span>Progres Persiapan</span>
-              <span className="font-mono tabular-nums text-sky-600 dark:text-cyan-400">{progress}%</span>
+              <span className={`font-mono tabular-nums ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`}>{progress}%</span>
             </div>
             <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800/90 overflow-hidden">
               <div
-                className="h-full bg-gradient-to-r from-blue-600 via-sky-500 to-cyan-400 transition-[width] duration-200 rounded-full"
+                className={`h-full transition-[width] duration-200 rounded-full ${
+                  isNew ? 'bg-blue-600 dark:bg-blue-500' : 'bg-gradient-to-r from-blue-600 via-sky-500 to-cyan-400'
+                }`}
                 style={{ width: `${Math.max(8, progress)}%` }}
               />
             </div>
@@ -520,7 +539,9 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
       <div className="w-full py-6 sm:py-10 space-y-6 dz-animate-enter">
         <div className="flex flex-col items-center text-center space-y-5 max-w-md mx-auto">
           {displayThumbnail ? (
-            <div className="relative w-28 h-20 rounded-2xl overflow-hidden shadow-xl ring-1 ring-sky-500/30 dark:ring-cyan-400/30">
+            <div className={`relative w-28 h-20 rounded-2xl overflow-hidden shadow-lg ring-1 ${
+              isNew ? 'ring-slate-300 dark:ring-slate-600' : 'ring-sky-500/30 dark:ring-cyan-400/30'
+            }`}>
               <img
                 src={displayThumbnail}
                 alt={displayTitle || 'Media'}
@@ -529,17 +550,21 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                 className="w-full h-full object-cover opacity-80"
               />
               <div className="absolute inset-0 bg-slate-950/45 flex items-center justify-center">
-                <Loader2 className="w-7 h-7 text-cyan-400 animate-spin" />
+                <Loader2 className={`w-7 h-7 animate-spin ${isNew ? 'text-blue-400' : 'text-cyan-400'}`} />
               </div>
             </div>
           ) : (
-            <div className="w-16 h-16 rounded-2xl bg-sky-100 dark:bg-blue-600/25 border border-sky-300 dark:border-cyan-400/50 flex items-center justify-center">
-              <Loader2 className="w-8 h-8 text-sky-600 dark:text-cyan-400 animate-spin" />
+            <div className={`w-16 h-16 rounded-2xl border flex items-center justify-center ${
+              isNew
+                ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800'
+                : 'bg-sky-100 dark:bg-blue-600/25 border-sky-300 dark:border-cyan-400/50'
+            }`}>
+              <Loader2 className={`w-8 h-8 animate-spin ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
             </div>
           )}
 
           <div className="space-y-1.5">
-            <p className="text-xs font-semibold text-sky-600 dark:text-cyan-400">
+            <p className={`text-xs font-semibold ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`}>
               Sedang Mengunduh · {platformLabel}
             </p>
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white line-clamp-2 text-balance">
@@ -553,11 +578,13 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
           <div className="w-full space-y-2 pt-1">
             <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
               <span>Mengunduh Berkas</span>
-              <span className="font-mono tabular-nums text-sky-600 dark:text-cyan-400">{progress}%</span>
+              <span className={`font-mono tabular-nums ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`}>{progress}%</span>
             </div>
             <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-800/90 overflow-hidden">
               <div
-                className="h-full bg-gradient-to-r from-blue-600 via-sky-500 to-cyan-400 transition-[width] duration-150 rounded-full"
+                className={`h-full transition-[width] duration-150 rounded-full ${
+                  isNew ? 'bg-blue-600 dark:bg-blue-500' : 'bg-gradient-to-r from-blue-600 via-sky-500 to-cyan-400'
+                }`}
                 style={{ width: `${Math.max(5, progress)}%` }}
               />
             </div>
@@ -616,17 +643,23 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
         <button
           type="button"
           onClick={onBackToHome}
-          className="min-h-[44px] inline-flex items-center gap-2 pr-3 rounded-full text-slate-700 dark:text-slate-200 hover:text-sky-600 dark:hover:text-cyan-400 active:scale-[0.98] transition-colors duration-150 cursor-pointer group"
+          className={`min-h-[44px] inline-flex items-center gap-2 pr-3 rounded-full text-slate-700 dark:text-slate-200 active:scale-[0.98] transition-colors duration-150 cursor-pointer group ${
+            isNew ? 'hover:text-blue-600 dark:hover:text-blue-400' : 'hover:text-sky-600 dark:hover:text-cyan-400'
+          }`}
           aria-label="Kembali ke Beranda"
         >
-          <span className="w-9 h-9 rounded-full bg-white dark:bg-[#0a1838] border border-slate-200 dark:border-blue-500/25 group-hover:border-sky-400 dark:group-hover:border-cyan-400/60 flex items-center justify-center shadow-xs transition-colors">
+          <span className={`w-9 h-9 rounded-full border flex items-center justify-center shadow-xs transition-colors ${
+            isNew
+              ? 'bg-white dark:bg-[#1f2937] border-slate-200 dark:border-slate-700 group-hover:border-blue-500'
+              : 'bg-white dark:bg-[#0a1838] border-slate-200 dark:border-blue-500/25 group-hover:border-sky-400 dark:group-hover:border-cyan-400/60'
+          }`}>
             <ArrowLeft className="w-4 h-4" />
           </span>
           <span className="text-sm font-bold whitespace-nowrap">Kembali</span>
         </button>
 
         <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums truncate">
-          <span className="text-sky-600 dark:text-cyan-400 font-bold">{platformLabel}</span>
+          <span className={`font-bold ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`}>{platformLabel}</span>
           <span aria-hidden="true">·</span>
           <span className="truncate">{topBarFormatLabel}</span>
           {displayDuration && displayDuration !== '00:00' && (
@@ -640,7 +673,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
 
       {/* ZONE 2: Standalone Hero Media Showcase (Edge-to-Edge Cinema Frame, NOT inside an info box) */}
       {effectiveMediaType === 'video' && (
-        <div className="relative w-full aspect-video max-h-[440px] rounded-2xl sm:rounded-3xl overflow-hidden bg-slate-950 ring-1 ring-slate-900/10 dark:ring-white/10 shadow-2xl shadow-slate-900/20 dark:shadow-black/80">
+        <div className="relative w-full aspect-video max-h-[440px] rounded-2xl overflow-hidden bg-slate-950 ring-1 ring-slate-900/10 dark:ring-white/10 shadow-xl">
           {activeVideoUrl && !videoError ? (
             <>
               <video
@@ -672,8 +705,10 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                 className="w-full h-full object-contain bg-black"
               />
               {isVideoBuffering && (
-                <div className="pointer-events-none absolute top-3 left-3 z-10 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-950/80 border border-cyan-400/35 text-white text-[11px] font-semibold shadow-lg">
-                  <Loader2 className="w-3.5 h-3.5 text-cyan-400 animate-spin" />
+                <div className={`pointer-events-none absolute top-3 left-3 z-10 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-950/80 border text-white text-[11px] font-semibold shadow-lg ${
+                  isNew ? 'border-slate-700' : 'border-cyan-400/35'
+                }`}>
+                  <Loader2 className={`w-3.5 h-3.5 animate-spin ${isNew ? 'text-blue-400' : 'text-cyan-400'}`} />
                   <span>Memuat stream video...</span>
                 </div>
               )}
@@ -691,7 +726,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
               <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-black/20" />
               <div className="relative z-10 flex flex-col items-center gap-2.5 p-5 text-center max-w-xs">
                 <div className="w-12 h-12 rounded-full bg-white/15 border border-white/25 flex items-center justify-center">
-                  <Film className="w-6 h-6 text-cyan-300" />
+                  <Film className={`w-6 h-6 ${isNew ? 'text-blue-300' : 'text-cyan-300'}`} />
                 </div>
                 <p className="text-xs sm:text-sm font-semibold text-white leading-relaxed">
                   Pratinjau streaming tidak tersedia, media siap langsung diunduh
@@ -713,6 +748,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
           playTrigger={isSpotify && spotifyTracks.length > 1 ? spotifyPlayTrigger : 0}
           isPreviewClip={isSpotify && Boolean(activeSpotifyTrack?.previewUrl || media.previewUrl)}
           onPlayingStateChange={setIsPreviewPlaying}
+          isNew={isNew}
         />
       )}
 
@@ -771,7 +807,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                       onClick={() => setPhotoIndex(idx)}
                       className={`relative w-14 h-14 rounded-xl overflow-hidden shrink-0 cursor-pointer transition-opacity duration-150 ${
                         active
-                          ? 'ring-2 ring-sky-500 dark:ring-cyan-400 opacity-100 scale-[1.03]'
+                          ? `${isNew ? 'ring-2 ring-blue-500' : 'ring-2 ring-sky-500 dark:ring-cyan-400'} opacity-100 scale-[1.03]`
                           : 'opacity-65 hover:opacity-95 ring-1 ring-slate-300 dark:ring-slate-700'
                       }`}
                       aria-label={`Pilih foto ${idx + 1}`}
@@ -796,7 +832,11 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                 const currentPhotoUrl = activePhotos[photoIndex];
                 const singleStatus = photoDownloadStatuses[photoIndex];
                 return (
-                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl bg-white/95 dark:bg-[#091635]/95 border border-slate-200 dark:border-blue-500/20 shadow-sm">
+                  <div className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl border shadow-sm ${
+                    isNew
+                      ? 'bg-white dark:bg-[#1f2937] border-slate-200 dark:border-slate-700'
+                      : 'bg-white/95 dark:bg-[#091635]/95 border-slate-200 dark:border-blue-500/20'
+                  }`}>
                     <div className="min-w-0">
                       <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
                         Foto #{photoIndex + 1} dari {activePhotos.length}
@@ -853,11 +893,19 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
 
           {/* Optional Mixed Carousel Video Selector */}
           {media.formats.some((f) => f.type === 'video') && onOpenVideoFormatModal && (
-            <div className="flex flex-wrap items-center justify-end gap-2.5 px-3.5 py-2.5 rounded-2xl bg-white/95 dark:bg-[#091635]/95 border border-slate-200 dark:border-blue-500/20 shadow-sm">
+            <div className={`flex flex-wrap items-center justify-end gap-2.5 px-3.5 py-2.5 rounded-2xl border shadow-sm ${
+              isNew
+                ? 'bg-white dark:bg-[#1f2937] border-slate-200 dark:border-slate-700'
+                : 'bg-white/95 dark:bg-[#091635]/95 border-slate-200 dark:border-blue-500/20'
+            }`}>
               <button
                 type="button"
                 onClick={onOpenVideoFormatModal}
-                className="px-3 py-1.5 rounded-xl bg-blue-600/10 hover:bg-blue-600/20 dark:bg-cyan-500/15 dark:hover:bg-cyan-500/25 border border-blue-500/30 dark:border-cyan-400/30 text-blue-700 dark:text-cyan-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  isNew
+                    ? 'bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300'
+                    : 'bg-blue-600/10 hover:bg-blue-600/20 dark:bg-cyan-500/15 dark:hover:bg-cyan-500/25 border-blue-500/30 dark:border-cyan-400/30 text-blue-700 dark:text-cyan-300'
+                }`}
               >
                 <Film className="w-3.5 h-3.5" />
                 <span>Pilih Video Slide</span>
@@ -868,8 +916,16 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
       )}
 
       {effectiveMediaType === 'file' && activeTeraboxFile && (
-        <div className="p-5 sm:p-6 rounded-2xl sm:rounded-3xl bg-white dark:bg-[#0a1838] border border-slate-200 dark:border-blue-500/25 shadow-lg shadow-slate-900/5 dark:shadow-black/50 flex items-center gap-4">
-          <div className="w-16 h-16 rounded-2xl bg-sky-100 dark:bg-blue-600/20 border border-sky-200 dark:border-cyan-400/30 flex items-center justify-center text-sky-600 dark:text-cyan-400 shrink-0">
+        <div className={`p-5 sm:p-6 rounded-2xl border flex items-center gap-4 ${
+          isNew
+            ? 'bg-white dark:bg-[#1f2937] border-slate-200 dark:border-slate-700 shadow-sm'
+            : 'sm:rounded-3xl bg-white dark:bg-[#0a1838] border-slate-200 dark:border-blue-500/25 shadow-lg shadow-slate-900/5 dark:shadow-black/50'
+        }`}>
+          <div className={`w-16 h-16 rounded-2xl border flex items-center justify-center shrink-0 ${
+            isNew
+              ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400'
+              : 'bg-sky-100 dark:bg-blue-600/20 border-sky-200 dark:border-cyan-400/30 text-sky-600 dark:text-cyan-400'
+          }`}>
             <FileArchive className="w-8 h-8" />
           </div>
           <div className="min-w-0 flex-1 space-y-1">
@@ -892,7 +948,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
 
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300">
             <span className="inline-flex items-center gap-1.5">
-              <User className="w-4 h-4 text-sky-600 dark:text-cyan-400 shrink-0" />
+              <User className={`w-4 h-4 shrink-0 ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
               <span className="font-semibold text-slate-800 dark:text-slate-100">
                 {displayAuthor || 'Creator'}
               </span>
@@ -908,28 +964,40 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
 
         {/* Unified Cross-Platform Video Audio Song Attribution Strip */}
         {!isSpotify && effectiveMediaType !== 'photos' && (songLoading || media.songInfo || onDetectSong) && (
-          <div className="p-3 sm:p-3.5 rounded-2xl bg-gradient-to-r from-sky-50/90 via-indigo-50/60 to-cyan-50/85 dark:from-[#0b1b40] dark:via-[#0a1839] dark:to-[#081a38] border border-sky-200/80 dark:border-cyan-500/25 flex items-center justify-between gap-3">
+          <div className={`p-3 sm:p-3.5 rounded-2xl border flex items-center justify-between gap-3 ${
+            isNew
+              ? 'bg-white dark:bg-[#1f2937] border-slate-200 dark:border-slate-700'
+              : 'bg-gradient-to-r from-sky-50/90 via-indigo-50/60 to-cyan-50/85 dark:from-[#0b1b40] dark:via-[#0a1839] dark:to-[#081a38] border-sky-200/80 dark:border-cyan-500/25'
+          }`}>
             <div className="flex items-center gap-3 min-w-0 flex-1">
               {songLoading ? (
-                <div className="w-10 h-10 rounded-xl bg-sky-100 dark:bg-cyan-500/15 border border-sky-200 dark:border-cyan-400/30 flex items-center justify-center shrink-0">
-                  <Loader2 className="w-4 h-4 text-sky-600 dark:text-cyan-400 animate-spin" />
+                <div className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                  isNew
+                    ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800'
+                    : 'bg-sky-100 dark:bg-cyan-500/15 border-sky-200 dark:border-cyan-400/30'
+                }`}>
+                  <Loader2 className={`w-4 h-4 animate-spin ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
                 </div>
               ) : media.songInfo?.status === 'detected' && media.songInfo.cover ? (
                 <img
                   src={media.songInfo.cover}
                   alt={media.songInfo.title || 'Lagu'}
                   referrerPolicy="no-referrer"
-                  className="w-10 h-10 rounded-xl object-cover border border-sky-200 dark:border-white/15 shrink-0"
+                  className="w-10 h-10 rounded-xl object-cover border border-slate-200 dark:border-white/15 shrink-0"
                 />
               ) : (
-                <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-500 to-cyan-500 flex items-center justify-center text-white shrink-0 shadow-sm">
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 shadow-sm ${
+                  isNew ? 'bg-blue-600' : 'bg-gradient-to-br from-sky-500 to-cyan-500'
+                }`}>
                   <Music className="w-4 h-4" />
                 </div>
               )}
 
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-700 dark:text-cyan-300">
+                  <span className={`text-[10px] font-extrabold uppercase tracking-wider ${
+                    isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-700 dark:text-cyan-300'
+                  }`}>
                     Lagu dalam Video
                   </span>
                   {media.songInfo?.status === 'detected' && (
@@ -967,7 +1035,11 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
               <button
                 type="button"
                 onClick={onDetectSong}
-                className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/90 dark:bg-slate-900/70 hover:bg-white dark:hover:bg-slate-800 border border-sky-200 dark:border-cyan-500/30 text-[11px] font-bold text-sky-700 dark:text-cyan-300 cursor-pointer transition-colors"
+                className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition-colors ${
+                  isNew
+                    ? 'bg-slate-50 dark:bg-[#111827] hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700 text-blue-600 dark:text-blue-400'
+                    : 'bg-white/90 dark:bg-slate-900/70 hover:bg-white dark:hover:bg-slate-800 border-sky-200 dark:border-cyan-500/30 text-sky-700 dark:text-cyan-300'
+                }`}
               >
                 <RefreshCw className="w-3 h-3" />
                 <span>{media.songInfo?.status === 'detected' ? 'Pindai Ulang' : 'Pindai Audio'}</span>
@@ -977,10 +1049,14 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
         )}
 
         {/* Sleek Unified Metric Strip with Hairline Dividers */}
-        <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-blue-800/60 rounded-2xl bg-white/90 dark:bg-[#091635]/90 border border-slate-200/90 dark:border-blue-500/20 shadow-sm">
+        <div className={`grid grid-cols-3 divide-x rounded-2xl border shadow-sm ${
+          isNew
+            ? 'divide-slate-200 dark:divide-slate-700 bg-white dark:bg-[#1f2937] border-slate-200 dark:border-slate-700'
+            : 'divide-slate-200 dark:divide-blue-800/60 bg-white/90 dark:bg-[#091635]/90 border-slate-200/90 dark:border-blue-500/20'
+        }`}>
           <div className="py-3.5 px-3 flex flex-col items-center text-center gap-1">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-              <Eye className="w-3.5 h-3.5 text-sky-600 dark:text-cyan-400" />
+              <Eye className={`w-3.5 h-3.5 ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
               <span>Views</span>
             </span>
             <span className="text-sm sm:text-base font-extrabold tabular-nums text-slate-900 dark:text-white">
@@ -1022,12 +1098,18 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                 Ketuk untuk mempratinjau dan pilih hingga 2 file sekaligus
               </p>
             </div>
-            <span className="text-xs font-mono tabular-nums font-bold text-sky-600 dark:text-cyan-400 shrink-0">
+            <span className={`text-xs font-mono tabular-nums font-bold shrink-0 ${
+              isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'
+            }`}>
               {selectedTeraboxFileIds.length} / 2 dipilih
             </span>
           </div>
 
-          <div className="rounded-2xl bg-white/95 dark:bg-[#091635]/95 border border-slate-200 dark:border-blue-500/25 divide-y divide-slate-100 dark:divide-blue-900/50 overflow-hidden shadow-sm max-h-64 overflow-y-auto">
+          <div className={`rounded-2xl border divide-y overflow-hidden shadow-sm max-h-64 overflow-y-auto ${
+            isNew
+              ? 'bg-white dark:bg-[#1f2937] border-slate-200 dark:border-slate-700 divide-slate-100 dark:divide-slate-700'
+              : 'bg-white/95 dark:bg-[#091635]/95 border-slate-200 dark:border-blue-500/25 divide-slate-100 dark:divide-blue-900/50'
+          }`}>
             {teraboxFiles.map((file, idx) => {
               const isSelected = selectedTeraboxFileIds.includes(file.id);
               const isPreviewing = activeTeraboxFile?.id === file.id;
@@ -1051,7 +1133,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                   }}
                   className={`w-full min-h-[60px] px-3.5 sm:px-4 py-3 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
                     isSelected
-                      ? 'bg-sky-50/90 dark:bg-blue-900/30'
+                      ? isNew ? 'bg-blue-50/80 dark:bg-blue-900/25' : 'bg-sky-50/90 dark:bg-blue-900/30'
                       : 'hover:bg-slate-50 dark:hover:bg-white/5'
                   }`}
                 >
@@ -1060,7 +1142,11 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                       {String(idx + 1).padStart(2, '0')}
                     </span>
 
-                    <div className="w-10 h-10 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-blue-800/50 flex items-center justify-center shrink-0">
+                    <div className={`w-10 h-10 rounded-xl overflow-hidden border flex items-center justify-center shrink-0 ${
+                      isNew
+                        ? 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700'
+                        : 'bg-slate-100 dark:bg-slate-900 border-slate-200 dark:border-blue-800/50'
+                    }`}>
                       {file.thumbnail ? (
                         <img
                           src={file.thumbnail}
@@ -1071,7 +1157,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                           className="w-full h-full object-cover"
                         />
                       ) : (
-                        <FileIcon className="w-5 h-5 text-sky-600 dark:text-cyan-400" />
+                        <FileIcon className={`w-5 h-5 ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
                       )}
                     </div>
 
@@ -1090,7 +1176,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                         {isPreviewing && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="text-sky-600 dark:text-cyan-400 font-semibold">Sedang dipratinjau</span>
+                            <span className={`font-semibold ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`}>Sedang dipratinjau</span>
                           </>
                         )}
                       </p>
@@ -1100,7 +1186,9 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                   <div
                     className={`w-6 h-6 rounded-lg flex items-center justify-center border shrink-0 transition-colors ${
                       isSelected
-                        ? 'bg-sky-600 dark:bg-cyan-400 border-sky-600 dark:border-cyan-400 text-white dark:text-slate-950'
+                        ? isNew
+                          ? 'bg-blue-600 border-blue-600 text-white'
+                          : 'bg-sky-600 dark:bg-cyan-400 border-sky-600 dark:border-cyan-400 text-white dark:text-slate-950'
                         : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-transparent'
                     }`}
                   >
@@ -1129,7 +1217,11 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
             </span>
           </div>
 
-          <div className="rounded-2xl bg-white/95 dark:bg-[#091635]/95 border border-slate-200 dark:border-blue-500/25 divide-y divide-slate-100 dark:divide-blue-900/50 overflow-hidden shadow-sm max-h-[400px] overflow-y-auto">
+          <div className={`rounded-2xl border divide-y overflow-hidden shadow-sm max-h-[400px] overflow-y-auto ${
+            isNew
+              ? 'bg-white dark:bg-[#1f2937] border-slate-200 dark:border-slate-700 divide-slate-100 dark:divide-slate-700'
+              : 'bg-white/95 dark:bg-[#091635]/95 border-slate-200 dark:border-blue-500/25 divide-slate-100 dark:divide-blue-900/50'
+          }`}>
             {spotifyTracks.map((trk, idx) => {
               const isSelected = activeSpotifyTrack?.id === trk.id;
               const isTrackPlaying = isSelected && isPreviewPlaying;
@@ -1252,7 +1344,11 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
             <button
               type="button"
               onClick={() => (onDownloadAllSpotifyZip ? onDownloadAllSpotifyZip() : onClickDownload())}
-              className="w-full h-13 sm:h-14 rounded-full bg-gradient-to-r from-[#1864f7] via-[#1d74fe] to-[#00b4d8] hover:from-[#1354d4] hover:to-[#009ec0] active:scale-[0.985] text-white font-bold flex items-center justify-center gap-2.5 shadow-xl shadow-blue-600/25 transition-transform duration-150 text-sm sm:text-base cursor-pointer"
+              className={`w-full h-13 sm:h-14 text-white font-bold flex items-center justify-center gap-2.5 transition-transform duration-150 text-sm sm:text-base cursor-pointer active:scale-[0.985] ${
+                isNew
+                  ? 'rounded-xl bg-blue-600 hover:bg-blue-700'
+                  : 'rounded-full bg-gradient-to-r from-[#1864f7] via-[#1d74fe] to-[#00b4d8] hover:from-[#1354d4] hover:to-[#009ec0] shadow-xl shadow-blue-600/25'
+              }`}
             >
               <FileArchive className="w-5 h-5 stroke-[2.2]" />
               <span className="whitespace-nowrap">
@@ -1271,7 +1367,11 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
               type="button"
               onClick={onClickDownload}
               disabled={isTerabox && selectedTeraboxFileIds.length === 0}
-              className="w-full h-13 sm:h-14 rounded-full bg-gradient-to-r from-[#1864f7] via-[#1d74fe] to-[#00b4d8] hover:from-[#1354d4] hover:to-[#009ec0] active:scale-[0.985] text-white font-bold flex items-center justify-center gap-2.5 shadow-xl shadow-blue-600/25 transition-transform duration-150 text-sm sm:text-base cursor-pointer disabled:opacity-50"
+              className={`w-full h-13 sm:h-14 text-white font-bold flex items-center justify-center gap-2.5 transition-transform duration-150 text-sm sm:text-base cursor-pointer disabled:opacity-50 active:scale-[0.985] ${
+                isNew
+                  ? 'rounded-xl bg-blue-600 hover:bg-blue-700'
+                  : 'rounded-full bg-gradient-to-r from-[#1864f7] via-[#1d74fe] to-[#00b4d8] hover:from-[#1354d4] hover:to-[#009ec0] shadow-xl shadow-blue-600/25'
+              }`}
             >
               <Download className="w-5 h-5 stroke-[2.5]" />
               <span className="whitespace-nowrap">

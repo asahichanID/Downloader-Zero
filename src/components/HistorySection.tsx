@@ -1,6 +1,6 @@
 import React from 'react';
 import { History, ArrowRight, Clock } from 'lucide-react';
-import type { HistoryItem } from '../types/index.ts';
+import type { HistoryItem, UiMode } from '../types/index.ts';
 import { HistoryItemRow } from './HistoryItemRow.tsx';
 
 interface HistorySectionProps {
@@ -9,6 +9,7 @@ interface HistorySectionProps {
   onPlay: (item: HistoryItem) => void;
   onDownloadAgain: (item: HistoryItem) => void;
   onDelete: (id: string) => void;
+  uiMode?: UiMode;
 }
 
 export const HistorySection: React.FC<HistorySectionProps> = React.memo(({
@@ -16,10 +17,60 @@ export const HistorySection: React.FC<HistorySectionProps> = React.memo(({
   onViewAll,
   onPlay,
   onDownloadAgain,
-  onDelete
+  onDelete,
+  uiMode = 'new'
 }) => {
   // Only display the 3 latest items on the home screen
   const latestThree = items.slice(0, 3);
+  const isNew = uiMode === 'new';
+
+  if (isNew) {
+    return (
+      <div className="w-full space-y-2.5 pt-1">
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <div className="flex items-center gap-1.5">
+            <History className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <h2 className="text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-300">
+              Riwayat Terakhir
+            </h2>
+          </div>
+
+          {items.length > 0 && (
+            <button
+              type="button"
+              onClick={onViewAll}
+              className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <span>Lihat semua</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        {latestThree.length === 0 ? (
+          <div className="py-5 px-4 rounded-xl bg-white dark:bg-[#1f2937] border border-slate-200 dark:border-slate-700/80 text-center flex items-center justify-center gap-2.5">
+            <Clock className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+            <p className="text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400">
+              Belum ada riwayat unduhan
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {latestThree.map((item) => (
+              <HistoryItemRow
+                key={item.id}
+                item={item}
+                onPlay={onPlay}
+                onDownloadAgain={onDownloadAgain}
+                onDelete={onDelete}
+                uiMode="new"
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="w-full space-y-3">
@@ -63,6 +114,7 @@ export const HistorySection: React.FC<HistorySectionProps> = React.memo(({
               onPlay={onPlay}
               onDownloadAgain={onDownloadAgain}
               onDelete={onDelete}
+              uiMode="old"
             />
           ))}
         </div>
@@ -70,3 +122,4 @@ export const HistorySection: React.FC<HistorySectionProps> = React.memo(({
     </div>
   );
 });
+

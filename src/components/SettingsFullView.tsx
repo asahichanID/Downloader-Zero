@@ -15,9 +15,10 @@ import {
   Film,
   AlertTriangle,
   Menu,
-  Zap
+  Zap,
+  Layout
 } from 'lucide-react';
-import type { ServerMode } from '../types/index.ts';
+import type { ServerMode, UiMode } from '../types/index.ts';
 import type { BannerOptionId } from '../services/bannerStorage.ts';
 
 const ADMIN_ENTER_CODE = 'AA56026';
@@ -43,6 +44,8 @@ interface SettingsFullViewProps {
   onOpenBannerSelector?: () => void;
   instantDownload?: boolean;
   onToggleInstantDownload?: () => void;
+  uiMode?: UiMode;
+  onChangeUiMode?: (mode: UiMode) => void;
 }
 
 export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
@@ -64,8 +67,12 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
   downloadingBannerLabel = 'Banner Animasi',
   onOpenBannerSelector,
   instantDownload = false,
-  onToggleInstantDownload
+  onToggleInstantDownload,
+  uiMode = 'new',
+  onChangeUiMode
 }) => {
+  const isNew = uiMode === 'new';
+
   const [currentMode, setCurrentMode] = useState<ServerMode>(() => {
     try {
       const saved = localStorage.getItem('dz_server_mode');
@@ -175,26 +182,124 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
     }
   ];
 
+  const uiOptions: Array<{
+    id: UiMode;
+    label: string;
+    desc: string;
+  }> = [
+    {
+      id: 'new',
+      label: 'Tampilan Baru',
+      desc: 'Simpel, bersih & mudah digunakan'
+    },
+    {
+      id: 'old',
+      label: 'Tampilan Lama',
+      desc: 'Tata letak asli sebelum dirombak'
+    }
+  ];
+
   return (
-    <div className="w-full space-y-4 pb-24">
+    <div className="w-full space-y-4 pb-24 pt-2">
       {/* Header */}
       <div className="flex items-center gap-3">
         <button
           type="button"
           onClick={onBackToHome}
-          className="w-9 h-9 rounded-full bg-white dark:bg-slate-900/90 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white flex items-center justify-center border border-slate-200 dark:border-white/10 active:scale-95 transition-transform cursor-pointer shrink-0"
+          className={`w-9 h-9 rounded-full flex items-center justify-center border active:scale-95 transition-transform cursor-pointer shrink-0 ${
+            isNew
+              ? 'bg-white dark:bg-[#1f2937] hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+              : 'bg-white dark:bg-slate-900/90 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white border-slate-200 dark:border-white/10'
+          }`}
           aria-label="Kembali ke Beranda"
         >
           <ArrowLeft className="w-4 h-4" />
         </button>
         <div>
           <h1 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2 leading-tight">
-            <Settings className="w-4 h-4 text-sky-600 dark:text-cyan-400" />
+            <Settings className={`w-4 h-4 ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
             <span>Pengaturan</span>
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Atur server unduhan, tampilan, dan cache lokal
+            Atur tampilan UI, server unduhan, dan cache lokal
           </p>
+        </div>
+      </div>
+
+      {/* 0. Mode Tampilan UI (Tampilan Baru / Tampilan Lama) */}
+      <div className="dz-card rounded-2xl p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${
+              isNew
+                ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400'
+                : 'bg-sky-100 dark:bg-cyan-500/15 border-sky-200 dark:border-cyan-400/30 text-sky-600 dark:text-cyan-400'
+            }`}>
+              <Layout className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-bold text-sm text-slate-900 dark:text-white leading-tight truncate">
+                Mode Tampilan UI
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                Ganti kapan saja ke tampilan lama atau tampilan baru
+              </p>
+            </div>
+          </div>
+
+          <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border shrink-0 ${
+            isNew
+              ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800'
+              : 'bg-sky-100 dark:bg-cyan-500/15 text-sky-700 dark:text-cyan-300 border-sky-200 dark:border-cyan-400/30'
+          }`}>
+            {uiMode === 'old' ? 'Tampilan Lama' : 'Tampilan Baru'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          {uiOptions.map((opt) => {
+            const isSelected = uiMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onChangeUiMode?.(opt.id)}
+                className={`p-3 rounded-xl text-left border cursor-pointer flex flex-col justify-between gap-1.5 min-w-0 transition-colors ${
+                  isSelected
+                    ? isNew
+                      ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-600 dark:border-blue-500 text-slate-900 dark:text-white'
+                      : 'bg-sky-50 dark:bg-cyan-950/60 border-sky-500 dark:border-cyan-400 text-slate-900 dark:text-white'
+                    : isNew
+                      ? 'bg-slate-50 dark:bg-[#111827] hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                      : 'bg-slate-50 dark:bg-[#060e22]/90 hover:bg-slate-100 dark:hover:bg-[#0a1738] border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className={`text-xs sm:text-sm font-bold truncate ${
+                    isSelected
+                      ? isNew
+                        ? 'text-blue-700 dark:text-blue-300'
+                        : 'text-sky-700 dark:text-cyan-300'
+                      : 'text-slate-900 dark:text-white'
+                  }`}>
+                    {opt.label}
+                  </span>
+                  <span className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                    isSelected
+                      ? isNew
+                        ? 'border-blue-600 dark:border-blue-500 bg-blue-600 text-white'
+                        : 'border-sky-600 dark:border-cyan-400 bg-sky-600 dark:bg-cyan-400 text-white dark:text-slate-950'
+                      : 'border-slate-300 dark:border-slate-600'
+                  }`}>
+                    {isSelected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                  </span>
+                </div>
+                <p className="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                  {opt.desc}
+                </p>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -202,7 +307,11 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
       <div className="dz-card rounded-2xl p-4 space-y-3.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-sky-100 dark:bg-cyan-500/15 border border-sky-200 dark:border-cyan-400/30 flex items-center justify-center text-sky-600 dark:text-cyan-400 shrink-0">
+            <div className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${
+              isNew
+                ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400'
+                : 'bg-sky-100 dark:bg-cyan-500/15 border-sky-200 dark:border-cyan-400/30 text-sky-600 dark:text-cyan-400'
+            }`}>
               <Server className="w-4 h-4" />
             </div>
             <div>
@@ -240,10 +349,16 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
                 onClick={() => handleSelectMode(opt.id)}
                 className={`p-2.5 sm:p-3 rounded-xl text-left border cursor-pointer flex flex-col justify-between gap-1.5 min-w-0 transition-colors ${
                   isLimitedServer1
-                    ? 'bg-slate-100/80 dark:bg-[#040a1a]/80 hover:bg-slate-100 dark:hover:bg-[#071128] border-slate-200/80 dark:border-slate-800/80 text-slate-400 dark:text-slate-500'
+                    ? isNew
+                      ? 'bg-slate-100 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500'
+                      : 'bg-slate-100/80 dark:bg-[#040a1a]/80 hover:bg-slate-100 dark:hover:bg-[#071128] border-slate-200/80 dark:border-slate-800/80 text-slate-400 dark:text-slate-500'
                     : isSelected
-                      ? 'bg-sky-50 dark:bg-cyan-950/60 border-sky-500 dark:border-cyan-400 text-slate-900 dark:text-white'
-                      : 'bg-slate-50 dark:bg-[#060e22]/90 hover:bg-slate-100 dark:hover:bg-[#0a1738] border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                      ? isNew
+                        ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-600 dark:border-blue-500 text-slate-900 dark:text-white'
+                        : 'bg-sky-50 dark:bg-cyan-950/60 border-sky-500 dark:border-cyan-400 text-slate-900 dark:text-white'
+                      : isNew
+                        ? 'bg-slate-50 dark:bg-[#111827] hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                        : 'bg-slate-50 dark:bg-[#060e22]/90 hover:bg-slate-100 dark:hover:bg-[#0a1738] border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
                 }`}
               >
                 <div className="flex items-center justify-between gap-1">
@@ -251,7 +366,9 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
                     isLimitedServer1
                       ? 'text-slate-400 dark:text-slate-500'
                       : isSelected
-                        ? 'text-sky-700 dark:text-cyan-300'
+                        ? isNew
+                          ? 'text-blue-700 dark:text-blue-300'
+                          : 'text-sky-700 dark:text-cyan-300'
                         : 'text-slate-900 dark:text-white'
                   }`}>
                     {opt.label}
@@ -260,7 +377,9 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
                     isLimitedServer1
                       ? 'border-slate-300/70 dark:border-slate-700/80 opacity-60'
                       : isSelected
-                        ? 'border-sky-600 dark:border-cyan-400 bg-sky-600 dark:bg-cyan-400 text-white dark:text-slate-950'
+                        ? isNew
+                          ? 'border-blue-600 dark:border-blue-500 bg-blue-600 text-white'
+                          : 'border-sky-600 dark:border-cyan-400 bg-sky-600 dark:bg-cyan-400 text-white dark:text-slate-950'
                         : 'border-slate-300 dark:border-slate-600'
                   }`}>
                     {isSelected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
@@ -281,7 +400,7 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
                         ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
                         : opt.id === 'server1'
                         ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
-                        : 'bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300'
+                        : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
                     }`}>
                       {opt.badge}
                     </span>
@@ -295,9 +414,9 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
           })}
         </div>
 
-        {/* Input API Key Server 1: Muncul tepat di bawah pilihan server saat Server 1 dipilih */}
+        {/* Input API Key Server 1 */}
         {currentMode === 'server1' && (
-          <div className="pt-3 border-t border-slate-200 dark:border-blue-500/20 space-y-2.5">
+          <div className={`pt-3 border-t space-y-2.5 ${isNew ? 'border-slate-200 dark:border-slate-700' : 'border-slate-200 dark:border-blue-500/20'}`}>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 flex-wrap">
                 <Key className="w-4 h-4 text-amber-500 dark:text-amber-400 shrink-0" />
@@ -314,8 +433,10 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
                   aria-expanded={showApiInfo}
                   className={`w-6 h-6 rounded-full border flex items-center justify-center text-xs font-bold cursor-pointer shrink-0 ${
                     showApiInfo
-                      ? 'border-sky-600 dark:border-cyan-400 bg-sky-100 dark:bg-cyan-950 text-sky-700 dark:text-cyan-300'
-                      : 'border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:border-sky-500 dark:hover:border-cyan-400'
+                      ? isNew
+                        ? 'border-blue-600 bg-blue-50 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300'
+                        : 'border-sky-600 dark:border-cyan-400 bg-sky-100 dark:bg-cyan-950 text-sky-700 dark:text-cyan-300'
+                      : 'border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:border-blue-500'
                   }`}
                 >
                   ?
@@ -323,15 +444,22 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
               </div>
             </div>
 
-            {/* Penjelasan ringan & ringkas (tanpa efek berat, tidak selayar) */}
             {showApiInfo && (
-              <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-[#050e24] border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+              <div className={`p-2.5 rounded-xl border text-xs text-slate-700 dark:text-slate-300 leading-relaxed ${
+                isNew
+                  ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700'
+                  : 'bg-slate-100 dark:bg-[#050e24] border-slate-200 dark:border-slate-700'
+              }`}>
                 API Key ini bersifat opsional. Server 1 tetap dapat digunakan tanpa mengisinya, namun Anda bisa menambahkan API Key pribadi untuk memakai kuota sendiri. Untuk mendapatkan API Key klik{' '}
                 <a
                   href="https://api.neoxr.eu"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="font-bold text-sky-600 dark:text-cyan-400 underline underline-offset-2 hover:text-sky-700 dark:hover:text-cyan-300"
+                  className={`font-bold underline underline-offset-2 ${
+                    isNew
+                      ? 'text-blue-600 dark:text-blue-400 hover:text-blue-700'
+                      : 'text-sky-600 dark:text-cyan-400 hover:text-sky-700 dark:hover:text-cyan-300'
+                  }`}
                 >
                   disini
                 </a>
@@ -345,12 +473,20 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder="Masukkan API Key..."
-                className="flex-1 min-w-0 h-10 px-3 bg-white dark:bg-[#050e24] border border-slate-300 dark:border-blue-900/80 rounded-xl text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono focus:outline-none focus:border-sky-500 dark:focus:border-cyan-400"
+                className={
+                  isNew
+                    ? 'flex-1 min-w-0 h-10 px-3 bg-white dark:bg-[#111827] border border-slate-300 dark:border-slate-600 rounded-xl text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono focus:outline-none focus:border-blue-600'
+                    : 'flex-1 min-w-0 h-10 px-3 bg-white dark:bg-[#050e24] border border-slate-300 dark:border-blue-900/80 rounded-xl text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono focus:outline-none focus:border-sky-500 dark:focus:border-cyan-400'
+                }
               />
               <button
                 type="button"
                 onClick={handleSaveApiKey}
-                className="h-10 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer active:scale-95 transition-transform shrink-0"
+                className={`h-10 px-4 rounded-xl text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer active:scale-95 transition-transform shrink-0 ${
+                  isNew
+                    ? 'bg-blue-600 hover:bg-blue-700'
+                    : 'bg-sky-600 hover:bg-sky-500 dark:bg-blue-600 dark:hover:bg-blue-500'
+                }`}
               >
                 {isSaved && <Check className="w-4 h-4 text-emerald-300" />}
                 <span>{isSaved ? 'Tersimpan' : 'Simpan'}</span>
@@ -361,11 +497,15 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
       </div>
 
       {/* 2. Tampilan (Tema Tampilan & Banner Selalu Jalan tepat di bawahnya) */}
-      <div className="dz-card rounded-2xl overflow-hidden divide-y divide-slate-200 dark:divide-blue-500/15">
+      <div className={`dz-card rounded-2xl overflow-hidden divide-y ${isNew ? 'divide-slate-200 dark:divide-slate-700/80' : 'divide-slate-200 dark:divide-blue-500/15'}`}>
         {/* Tema Tampilan */}
         <div className="p-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-sky-100 dark:bg-blue-600/20 border border-sky-200 dark:border-blue-500/30 flex items-center justify-center text-sky-600 dark:text-cyan-400 shrink-0">
+            <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+              isNew
+                ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400'
+                : 'bg-sky-100 dark:bg-blue-600/20 border-sky-200 dark:border-blue-500/30 text-sky-600 dark:text-cyan-400'
+            }`}>
               {isDark ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
             </div>
             <div className="min-w-0">
@@ -381,20 +521,28 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
           <button
             type="button"
             onClick={onToggleTheme}
-            className="px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 dark:bg-blue-600/25 dark:hover:bg-blue-600/40 border border-sky-200 dark:border-blue-400/40 text-sky-700 dark:text-cyan-300 font-bold text-xs flex items-center gap-1.5 cursor-pointer active:scale-95 transition-transform shrink-0"
+            className={`px-3 py-2 rounded-xl border font-bold text-xs flex items-center gap-1.5 cursor-pointer active:scale-95 transition-transform shrink-0 ${
+              isNew
+                ? 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-100'
+                : 'bg-sky-50 hover:bg-sky-100 dark:bg-blue-600/25 dark:hover:bg-blue-600/40 border-sky-200 dark:border-blue-400/40 text-sky-700 dark:text-cyan-300'
+            }`}
           >
             {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
             <span>{isDark ? 'Terang' : 'Gelap'}</span>
           </button>
         </div>
 
-        {/* Banner Animasi (3-line hamburger opens floating banner selector) */}
+        {/* Banner Animasi */}
         <div
           onClick={onOpenBannerSelector}
           className="p-4 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition-colors"
         >
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-sky-100 dark:bg-cyan-500/15 border border-sky-200 dark:border-cyan-400/30 flex items-center justify-center text-sky-600 dark:text-cyan-400 shrink-0">
+            <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+              isNew
+                ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400'
+                : 'bg-sky-100 dark:bg-cyan-500/15 border-sky-200 dark:border-cyan-400/30 text-sky-600 dark:text-cyan-400'
+            }`}>
               <Film className="w-4 h-4" />
             </div>
             <div className="min-w-0">
@@ -420,14 +568,18 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
               e.stopPropagation();
               onOpenBannerSelector?.();
             }}
-            className="w-11 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#0c1e44] dark:hover:bg-[#122a5c] border border-slate-200 dark:border-blue-500/30 text-slate-700 dark:text-cyan-300 flex items-center justify-center cursor-pointer active:scale-95 transition-transform shrink-0"
+            className={`w-11 h-11 rounded-xl border flex items-center justify-center cursor-pointer active:scale-95 transition-transform shrink-0 ${
+              isNew
+                ? 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border-slate-200 dark:border-slate-600 text-slate-700 dark:text-slate-200'
+                : 'bg-slate-100 hover:bg-slate-200 dark:bg-[#0c1e44] dark:hover:bg-[#122a5c] border-slate-200 dark:border-blue-500/30 text-slate-700 dark:text-cyan-300'
+            }`}
           >
             <Menu className="w-5 h-5" />
           </button>
         </div>
       </div>
 
-      {/* 3. Unduh Instan (Langsung unduh setelah pilih resolusi tanpa pratinjau) */}
+      {/* 3. Unduh Instan */}
       <div
         onClick={() => onToggleInstantDownload?.()}
         className="dz-card rounded-2xl p-4 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition-colors"
@@ -436,7 +588,9 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
           <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
             instantDownload
               ? 'bg-emerald-100 dark:bg-emerald-500/20 border-emerald-300 dark:border-emerald-400/40 text-emerald-600 dark:text-emerald-400'
-              : 'bg-sky-100 dark:bg-cyan-500/15 border-sky-200 dark:border-cyan-400/30 text-sky-600 dark:text-cyan-400'
+              : isNew
+                ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400'
+                : 'bg-sky-100 dark:bg-cyan-500/15 border-sky-200 dark:border-cyan-400/30 text-sky-600 dark:text-cyan-400'
           }`}>
             <Zap className="w-4 h-4" />
           </div>
@@ -470,8 +624,10 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
           }}
           className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer focus:outline-none ${
             instantDownload
-              ? 'bg-emerald-500 dark:bg-emerald-500 border-emerald-600 dark:border-emerald-400 shadow-sm shadow-emerald-500/30'
-              : 'bg-slate-200 dark:bg-[#0c1e44] border-slate-300 dark:border-blue-500/30'
+              ? 'bg-emerald-600 border-emerald-600'
+              : isNew
+                ? 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
+                : 'bg-slate-200 dark:bg-[#0c1e44] border-slate-300 dark:border-blue-500/30'
           }`}
         >
           <span
@@ -507,7 +663,7 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
         </button>
       </div>
 
-      {/* Administrasi (Hanya tampil saat mode admin aktif, sejajar dengan kartu pengaturan lain) */}
+      {/* Administrasi */}
       {isAdmin && (
         <button
           type="button"
@@ -515,7 +671,11 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
           className="w-full dz-card rounded-2xl p-4 flex items-center justify-between gap-3 text-left cursor-pointer active:scale-[0.99] transition-transform"
         >
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-sky-100 dark:bg-cyan-500/15 border border-sky-200 dark:border-cyan-400/30 flex items-center justify-center text-sky-600 dark:text-cyan-400 shrink-0">
+            <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+              isNew
+                ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400'
+                : 'bg-sky-100 dark:bg-cyan-500/15 border-sky-200 dark:border-cyan-400/30 text-sky-600 dark:text-cyan-400'
+            }`}>
               <ShieldCheck className="w-4 h-4" />
             </div>
             <div className="min-w-0">
@@ -532,11 +692,11 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
         </button>
       )}
 
-      {/* 3. Kebijakan & Informasi */}
-      <div className="dz-card rounded-2xl overflow-hidden divide-y divide-slate-200 dark:divide-blue-500/15">
+      {/* Kebijakan & Informasi */}
+      <div className={`dz-card rounded-2xl overflow-hidden divide-y ${isNew ? 'divide-slate-200 dark:divide-slate-700/80' : 'divide-slate-200 dark:divide-blue-500/15'}`}>
         <div className="px-4 py-2.5">
           <h3 className="font-bold text-[11px] text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-            Kebijakan & Informasi
+            Kebijakan &amp; Informasi
           </h3>
         </div>
 
@@ -546,7 +706,7 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
           className="w-full px-4 py-3 hover:bg-slate-50 dark:hover:bg-white/5 flex items-center justify-between text-left cursor-pointer transition-colors"
         >
           <span className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2.5">
-            <FileText className="w-4 h-4 text-sky-600 dark:text-cyan-400" />
+            <FileText className={`w-4 h-4 ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
             <span>Ketentuan Layanan (Terms of Service)</span>
           </span>
           <ChevronRight className="w-4 h-4 text-slate-400" />
@@ -558,15 +718,19 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
           className="w-full px-4 py-3 hover:bg-slate-50 dark:hover:bg-white/5 flex items-center justify-between text-left cursor-pointer transition-colors"
         >
           <span className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2.5">
-            <Shield className="w-4 h-4 text-sky-600 dark:text-cyan-400" />
+            <Shield className={`w-4 h-4 ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
             <span>Kebijakan Privasi (Privacy Policy)</span>
           </span>
           <ChevronRight className="w-4 h-4 text-slate-400" />
         </button>
       </div>
 
-      {/* 4. Info Versi Ringkas */}
-      <div className="px-4 py-3 rounded-2xl bg-white/70 dark:bg-[#07132e] border border-slate-200 dark:border-blue-500/15 text-center text-xs text-slate-500 dark:text-slate-400">
+      {/* Info Versi Ringkas */}
+      <div className={`px-4 py-3 rounded-2xl border text-center text-xs text-slate-500 dark:text-slate-400 ${
+        isNew
+          ? 'bg-white dark:bg-[#1f2937] border-slate-200 dark:border-slate-700'
+          : 'bg-white/70 dark:bg-[#07132e] border-slate-200 dark:border-blue-500/15'
+      }`}>
         <span className="font-bold text-slate-700 dark:text-slate-300">DownloaderZero (DZ)</span>
         <span className="mx-1.5">•</span>
         <span>Media Engine v2026.1</span>
@@ -574,3 +738,4 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
     </div>
   );
 });
+

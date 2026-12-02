@@ -13,13 +13,14 @@ import {
   CheckCheck,
   Link2
 } from 'lucide-react';
-import type { HistoryItem } from '../types/index.ts';
+import type { HistoryItem, UiMode } from '../types/index.ts';
 
 interface HistoryItemRowProps {
   item: HistoryItem;
   onPlay: (item: HistoryItem) => void;
   onDownloadAgain: (item: HistoryItem) => void;
   onDelete: (id: string) => void;
+  uiMode?: UiMode;
 }
 
 interface MenuCoords {
@@ -32,8 +33,10 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
   item,
   onPlay,
   onDownloadAgain,
-  onDelete
+  onDelete,
+  uiMode = 'new'
 }) => {
+  const isNew = uiMode === 'new';
   const [isMenuOpen, setIsMenuOpen] = useState<boolean>(false);
   const [menuCoords, setMenuCoords] = useState<MenuCoords | null>(null);
   const [isCopied, setIsCopied] = useState<boolean>(false);
@@ -161,7 +164,11 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
               right: `${menuCoords.right}px`,
               zIndex: 9999
             }}
-            className="w-44 rounded-2xl bg-white dark:bg-[#081530] border border-slate-200 dark:border-blue-500/35 p-1.5 shadow-2xl shadow-slate-900/25 dark:shadow-black/90 text-xs font-semibold text-slate-800 dark:text-white dz-animate-scale"
+            className={`w-44 rounded-xl p-1.5 shadow-xl text-xs font-semibold text-slate-800 dark:text-white dz-animate-scale ${
+              isNew
+                ? 'bg-white dark:bg-[#1f2937] border border-slate-200 dark:border-slate-700'
+                : 'rounded-2xl bg-white dark:bg-[#081530] border border-slate-200 dark:border-blue-500/35 shadow-2xl shadow-slate-900/25 dark:shadow-black/90'
+            }`}
           >
             <button
               type="button"
@@ -169,7 +176,11 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
                 setIsMenuOpen(false);
                 onPlay(item);
               }}
-              className="w-full px-3 py-2.5 rounded-xl hover:bg-sky-50 dark:hover:bg-blue-600/30 text-left flex items-center gap-2 text-sky-600 dark:text-cyan-300 cursor-pointer"
+              className={`w-full px-3 py-2.5 rounded-lg text-left flex items-center gap-2 cursor-pointer ${
+                isNew
+                  ? 'hover:bg-slate-100 dark:hover:bg-slate-800 text-blue-600 dark:text-blue-400'
+                  : 'rounded-xl hover:bg-sky-50 dark:hover:bg-blue-600/30 text-sky-600 dark:text-cyan-300'
+              }`}
             >
               <Play className="w-3.5 h-3.5 fill-current shrink-0" />
               <span>Putar Media</span>
@@ -181,7 +192,11 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
                 setIsMenuOpen(false);
                 onDownloadAgain(item);
               }}
-              className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-blue-600/30 text-left flex items-center gap-2 text-slate-700 dark:text-slate-200 cursor-pointer"
+              className={`w-full px-3 py-2.5 rounded-lg text-left flex items-center gap-2 text-slate-700 dark:text-slate-200 cursor-pointer ${
+                isNew
+                  ? 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                  : 'rounded-xl hover:bg-slate-100 dark:hover:bg-blue-600/30'
+              }`}
             >
               <Download className="w-3.5 h-3.5 shrink-0" />
               <span>Unduh Ulang</span>
@@ -191,7 +206,11 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
               <button
                 type="button"
                 onClick={handleCopyFromMenu}
-                className="w-full px-3 py-2.5 rounded-xl hover:bg-slate-100 dark:hover:bg-blue-600/30 text-left flex items-center gap-2 text-slate-700 dark:text-slate-200 cursor-pointer"
+                className={`w-full px-3 py-2.5 rounded-lg text-left flex items-center gap-2 text-slate-700 dark:text-slate-200 cursor-pointer ${
+                  isNew
+                    ? 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                    : 'rounded-xl hover:bg-slate-100 dark:hover:bg-blue-600/30'
+                }`}
               >
                 {isCopied ? (
                   <CheckCheck className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-400 shrink-0" />
@@ -210,7 +229,9 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
                 setIsMenuOpen(false);
                 onDelete(item.id);
               }}
-              className="w-full px-3 py-2.5 rounded-xl hover:bg-red-50 dark:hover:bg-red-500/20 text-left flex items-center gap-2 text-red-600 dark:text-red-400 cursor-pointer"
+              className={`w-full px-3 py-2.5 rounded-lg hover:bg-red-50 dark:hover:bg-red-500/20 text-left flex items-center gap-2 text-red-600 dark:text-red-400 cursor-pointer ${
+                isNew ? '' : 'rounded-xl'
+              }`}
             >
               <Trash2 className="w-3.5 h-3.5 shrink-0" />
               <span>Hapus</span>
@@ -223,12 +244,16 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
   return (
     <div
       onClick={() => onPlay(item)}
-      className="group relative w-full p-2.5 sm:p-3 rounded-2xl bg-white dark:bg-[#0c1836]/95 hover:bg-slate-50 dark:hover:bg-[#102450] border border-slate-200 dark:border-blue-500/20 hover:border-sky-400 dark:hover:border-cyan-400/50 shadow-sm shadow-slate-900/5 dark:shadow-md dark:shadow-black/25 flex flex-col gap-2 transition-colors duration-150 cursor-pointer select-none"
+      className={
+        isNew
+          ? 'group relative w-full p-2.5 sm:p-3 rounded-xl bg-slate-50 dark:bg-[#111827]/70 hover:bg-slate-100 dark:hover:bg-[#111827] border border-slate-200 dark:border-slate-700/70 flex flex-col gap-2 transition-colors duration-150 cursor-pointer select-none'
+          : 'group relative w-full p-2.5 sm:p-3 rounded-2xl bg-white dark:bg-[#0c1836]/95 hover:bg-slate-50 dark:hover:bg-[#102450] border border-slate-200 dark:border-blue-500/20 hover:border-sky-400 dark:hover:border-cyan-400/50 shadow-sm shadow-slate-900/5 dark:shadow-md dark:shadow-black/25 flex flex-col gap-2 transition-colors duration-150 cursor-pointer select-none'
+      }
     >
       {/* Top Row: Thumbnail + Title & Metadata + Checkmark & 3-dots */}
       <div className="flex items-center justify-between gap-3">
         {/* Left Thumbnail + Duration Badge */}
-        <div className="relative w-20 h-13 sm:w-22 sm:h-14 rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-900 border border-slate-200 dark:border-white/10 shrink-0">
+        <div className="relative w-20 h-13 sm:w-22 sm:h-14 rounded-lg sm:rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-900 border border-slate-200 dark:border-white/10 shrink-0">
           {isSpotify && (!resolvedThumbnail || resolvedThumbnail.includes('favicon')) ? (
             <div className="w-full h-full flex items-center justify-center bg-black">
               <div className="w-9 h-9 rounded-full bg-[#1DB954] flex items-center justify-center shadow-md">
@@ -270,7 +295,7 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
             </div>
           ) : (
             <div className="w-full h-full flex items-center justify-center bg-slate-800">
-              <Film className="w-6 h-6 text-cyan-400" />
+              <Film className={`w-6 h-6 ${isNew ? 'text-blue-400' : 'text-cyan-400'}`} />
             </div>
           )}
 
@@ -289,7 +314,9 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
 
         {/* Middle: Title & Metadata */}
         <div className="flex-1 min-w-0 pr-1">
-          <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate leading-snug group-hover:text-sky-700 dark:group-hover:text-cyan-300 transition-colors">
+          <h4 className={`text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate leading-snug transition-colors ${
+            isNew ? 'group-hover:text-blue-600 dark:group-hover:text-blue-400' : 'group-hover:text-sky-700 dark:group-hover:text-cyan-300'
+          }`}>
             {item.title}
           </h4>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5 font-medium truncate">
@@ -301,10 +328,12 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
           </p>
         </div>
 
-        {/* Right side: Solid Blue checkmark & 3-dots action */}
+        {/* Right side: Checkmark & 3-dots action */}
         <div className="flex items-center gap-1.5 shrink-0">
           <div
-            className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[#1d6fe9] text-white flex items-center justify-center shadow-md shadow-blue-500/20"
+            className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full text-white flex items-center justify-center ${
+              isNew ? 'bg-blue-600' : 'bg-[#1d6fe9] shadow-md shadow-blue-500/20'
+            }`}
             title="Telah selesai diunduh"
           >
             <Check className="w-4 h-4 stroke-[3]" />
@@ -317,7 +346,7 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
               e.stopPropagation();
               setIsMenuOpen((prev) => !prev);
             }}
-            className="w-9 h-9 rounded-full hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center justify-center active:scale-90 transition-colors cursor-pointer"
+            className="w-9 h-9 rounded-full hover:bg-slate-200/70 dark:hover:bg-white/10 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center justify-center active:scale-90 transition-colors cursor-pointer"
             aria-label="Menu opsi riwayat"
             aria-expanded={isMenuOpen}
           >
@@ -330,10 +359,14 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
       {originalUrl && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-100/85 dark:bg-[#060f24] border border-slate-200/80 dark:border-blue-500/20 cursor-default"
+          className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg sm:rounded-xl cursor-default ${
+            isNew
+              ? 'bg-white dark:bg-[#1f2937] border border-slate-200 dark:border-slate-700'
+              : 'bg-slate-100/85 dark:bg-[#060f24] border border-slate-200/80 dark:border-blue-500/20'
+          }`}
         >
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <Link2 className="w-3.5 h-3.5 text-sky-600 dark:text-cyan-400 shrink-0" />
+            <Link2 className={`w-3.5 h-3.5 shrink-0 ${isNew ? 'text-slate-400' : 'text-sky-600 dark:text-cyan-400'}`} />
             <span
               className="font-mono text-[11px] text-slate-600 dark:text-slate-300 truncate select-all"
               title={originalUrl}
@@ -348,7 +381,9 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
             className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0 transition-colors cursor-pointer active:scale-95 ${
               isCopied
                 ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-300/70 dark:border-emerald-500/30'
-                : 'bg-white dark:bg-[#0e2046] hover:bg-sky-50 dark:hover:bg-blue-600/30 text-sky-700 dark:text-cyan-300 border border-slate-200 dark:border-blue-500/30'
+                : isNew
+                  ? 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600'
+                  : 'bg-white dark:bg-[#0e2046] hover:bg-sky-50 dark:hover:bg-blue-600/30 text-sky-700 dark:text-cyan-300 border border-slate-200 dark:border-blue-500/30'
             }`}
             title="Salin URL asli"
           >
@@ -371,3 +406,4 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
     </div>
   );
 });
+
