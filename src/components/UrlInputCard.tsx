@@ -1,6 +1,6 @@
 import React from 'react';
-import { Link2, X, Download, AlertCircle, Loader2, Clipboard } from 'lucide-react';
-import type { PlatformType, UiMode } from '../types/index.ts';
+import { Link2, X, Download, AlertCircle, Loader2, Clipboard, ScanSearch, ClipboardCheck, Sparkles } from 'lucide-react';
+import type { PlatformType, UiMode, ClipboardPermissionStatus } from '../types/index.ts';
 
 interface UrlInputCardProps {
   url: string;
@@ -11,6 +11,12 @@ interface UrlInputCardProps {
   onDownloadClick: () => void;
   isLoading?: boolean;
   uiMode?: UiMode;
+  autoClipboard?: boolean;
+  clipboardPermission?: ClipboardPermissionStatus;
+  autoClipboardNotice?: PlatformType | null;
+  onRequestClipboardPermission?: () => void;
+  onClearUrl?: () => void;
+  onManualPasteSuccess?: (cleanUrl: string) => void;
 }
 
 export const UrlInputCard: React.FC<UrlInputCardProps> = React.memo(({
@@ -20,10 +26,20 @@ export const UrlInputCard: React.FC<UrlInputCardProps> = React.memo(({
   onClearError,
   onDownloadClick,
   isLoading = false,
-  uiMode = 'new'
+  uiMode = 'new',
+  autoClipboard = true,
+  clipboardPermission = 'prompt',
+  autoClipboardNotice = null,
+  onRequestClipboardPermission,
+  onClearUrl,
+  onManualPasteSuccess
 }) => {
   const handleClear = () => {
-    setUrl('');
+    if (onClearUrl) {
+      onClearUrl();
+    } else {
+      setUrl('');
+    }
     onClearError();
   };
 
@@ -35,10 +51,25 @@ export const UrlInputCard: React.FC<UrlInputCardProps> = React.memo(({
         const urlMatch = trimmed.match(/https?:\/\/[^\s<>"'`]+/i);
         const cleanUrl = urlMatch ? urlMatch[0].replace(/[),.;!?]+$/, '') : trimmed;
         setUrl(cleanUrl);
+        onManualPasteSuccess?.(cleanUrl);
         onClearError();
       }
     } catch {
       // If clipboard permission prompt is blocked, allow user manual paste
+    }
+  };
+
+  const platformDisplayName = (p: PlatformType): string => {
+    switch (p) {
+      case 'youtube': return 'YouTube';
+      case 'tiktok': return 'TikTok';
+      case 'instagram': return 'Instagram';
+      case 'facebook': return 'Facebook';
+      case 'twitter': return 'X / Twitter';
+      case 'pinterest': return 'Pinterest';
+      case 'spotify': return 'Spotify';
+      case 'terabox': return 'TeraBox';
+      default: return 'Media';
     }
   };
 
@@ -119,6 +150,30 @@ export const UrlInputCard: React.FC<UrlInputCardProps> = React.memo(({
           )}
         </button>
 
+        {/* Auto Clipboard Chrome Permission / Detection Notice (Old UI) */}
+        {autoClipboard && !url && clipboardPermission === 'prompt' && (
+          <div className="px-3.5 py-2.5 rounded-2xl bg-sky-50/95 dark:bg-[#0b1d45]/90 border border-sky-200 dark:border-cyan-500/30 flex items-center justify-between gap-2.5 text-xs">
+            <div className="flex items-center gap-2 min-w-0 text-slate-700 dark:text-slate-200">
+              <ClipboardCheck className="w-4 h-4 text-sky-600 dark:text-cyan-400 shrink-0" />
+              <span className="truncate">Izinkan papan klip Chrome agar link otomatis tertempel</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onRequestClipboardPermission?.()}
+              className="px-3 py-1 rounded-full bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px] shrink-0 cursor-pointer active:scale-95 transition-transform"
+            >
+              Izinkan
+            </button>
+          </div>
+        )}
+
+        {autoClipboardNotice && url && !errorMessage && (
+          <div className="px-3.5 py-2 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-700/50 text-emerald-700 dark:text-emerald-300 text-xs font-medium flex items-center gap-2 dz-animate-enter">
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span>Link {platformDisplayName(autoClipboardNotice)} terdeteksi &amp; ditempel otomatis.</span>
+          </div>
+        )}
+
         {/* Error Message */}
         {errorMessage && (
           <div className="p-3 rounded-2xl bg-red-50 dark:bg-red-950/85 border border-red-200 dark:border-red-800/80 text-red-700 dark:text-red-200 text-xs flex items-start gap-2.5 shadow-md dz-animate-enter">
@@ -177,25 +232,49 @@ export const UrlInputCard: React.FC<UrlInputCardProps> = React.memo(({
         )}
       </div>
 
-      {/* Big Full-Width Download Button */}
+      {/* Big Full-Width ANALISIS Button (New UI Only) */}
       <button
         type="button"
         disabled={isLoading}
         onClick={onDownloadClick}
-        className="w-full h-[52px] sm:h-14 rounded-2xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-bold text-sm sm:text-base flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+        className="w-full h-[52px] sm:h-14 rounded-2xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-bold text-sm sm:text-base flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap tracking-wide"
       >
         {isLoading ? (
           <>
             <Loader2 className="w-5 h-5 animate-spin" />
-            <span>Memeriksa Media...</span>
+            <span>Menganalisis Media...</span>
           </>
         ) : (
           <>
-            <Download className="w-5 h-5 stroke-[2.25]" />
-            <span>Download</span>
+            <ScanSearch className="w-5 h-5 stroke-[2.25]" />
+            <span>ANALISIS</span>
           </>
         )}
       </button>
+
+      {/* Auto Clipboard Chrome Permission / Detection Notice (New UI) */}
+      {autoClipboard && !url && clipboardPermission === 'prompt' && (
+        <div className="px-3.5 py-2.5 rounded-xl bg-blue-50/90 dark:bg-blue-950/35 border border-blue-200/80 dark:border-blue-800/60 flex items-center justify-between gap-2.5 text-xs">
+          <div className="flex items-center gap-2 min-w-0 text-slate-700 dark:text-slate-200">
+            <ClipboardCheck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+            <span className="truncate">Izinkan papan klip Chrome agar link otomatis tertempel</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onRequestClipboardPermission?.()}
+            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-[11px] shrink-0 cursor-pointer transition-colors"
+          >
+            Izinkan
+          </button>
+        </div>
+      )}
+
+      {autoClipboardNotice && url && !errorMessage && (
+        <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/45 border border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 text-xs font-medium flex items-center gap-2 dz-animate-enter">
+          <Sparkles className="w-4 h-4 shrink-0" />
+          <span>Link {platformDisplayName(autoClipboardNotice)} ditempel otomatis — tekan ANALISIS untuk lanjut.</span>
+        </div>
+      )}
 
       {/* Clean Error Alert */}
       {errorMessage && (

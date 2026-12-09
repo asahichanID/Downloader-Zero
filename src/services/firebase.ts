@@ -1,12 +1,29 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAnalytics, isSupported as isAnalyticsSupported } from 'firebase/analytics';
 import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  signOut,
+  onAuthStateChanged,
+  type Auth,
+  type User
+} from 'firebase/auth';
+import {
   getFirestore,
   doc,
   collection,
+  getDoc,
+  getDocs,
   getDocFromServer,
   runTransaction,
+  setDoc,
   addDoc,
+  deleteDoc,
+  writeBatch,
+  increment,
   onSnapshot,
   query,
   orderBy,
@@ -20,6 +37,8 @@ import type { PlatformType } from '../types/index.ts';
 export const TARGET_WEB_DOMAIN = 'https://downloader-zero.vercel.app/';
 const FIREBASE_PROJECT_ID = 'viewing-and-download';
 const FIRESTORE_REST_BASE = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+const ADMIN_ACCESS_STORAGE_KEY = 'dz_admin_access';
+const MAX_ACTIVITY_LOGS = 50;
 
 const firebaseConfig = {
   apiKey: (typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env.VITE_FIREBASE_API_KEY : '') || '',
@@ -31,13 +50,75 @@ const firebaseConfig = {
   measurementId: 'G-3NQEGCD6HN'
 };
 
-const isFirebaseConfigured = Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
+export const isFirebaseSdkConfigured = Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
 
-const app = isFirebaseConfigured
+const app = isFirebaseSdkConfigured
   ? (getApps().length > 0 ? getApp() : initializeApp(firebaseConfig))
   : null;
 
 export const db = app ? getFirestore(app) : null;
+export const auth: Auth | null = app ? getAuth(app) : null;
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write'
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function buildFirestoreErrorInfo(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): FirestoreErrorInfo {
+  const currentUser = auth?.currentUser;
+  return {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: currentUser?.uid ?? null,
+      email: currentUser?.email ?? null,
+      emailVerified: currentUser?.emailVerified ?? null,
+      isAnonymous: currentUser?.isAnonymous ?? null,
+      tenantId: currentUser?.tenantId ?? null,
+      providerInfo:
+        currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email
+        })) || []
+    },
+    operationType,
+    path
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo = buildFirestoreErrorInfo(error, operationType, path);
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
 
 // Initialize Analytics safely in browser environments only
 if (typeof window !== 'undefined' && app && firebaseConfig.measurementId) {
@@ -75,13 +156,114 @@ export interface DownloadActivityRecord {
   createdAtMs: number;
 }
 
+export interface StatsTotalRecord {
+  totalSuccess: number;
+  totalFailed: number;
+  totalViews: number;
+  exists: boolean;
+}
+
 const VIEW_COUNTED_STORAGE_KEY = 'dz_web_view_counted_v1';
 const VISITOR_ID_STORAGE_KEY = 'dz_web_visitor_id_v1';
 const VIEW_COOKIE_NAME = 'dz_vw_v1';
 
 // In-memory cache prevents temporary 0 flicker across tab switches
 let cachedSiteViews: number | null = null;
+let cachedStatsTotal: StatsTotalRecord | null = null;
 let cachedDownloadActivities: DownloadActivityRecord[] | null = null;
+
+export function hasAdminAccess(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(ADMIN_ACCESS_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function assertAdminAccess(): void {
+  if (!hasAdminAccess()) {
+    throw new Error('Akses ditolak: hanya admin yang dapat menjalankan operasi ini.');
+  }
+}
+
+export function subscribeAdminAuthUser(callback: (user: User | null) => void): Unsubscribe {
+  if (!auth) {
+    callback(null);
+    return () => {};
+  }
+  return onAuthStateChanged(auth, callback);
+}
+
+// Complete any pending redirect sign-in on page load
+if (typeof window !== 'undefined' && auth) {
+  void getRedirectResult(auth).catch((err) => {
+    console.warn('[Firebase Auth] Redirect result notice:', err?.code || err?.message || err);
+  });
+}
+
+export async function signInAdminWithGoogle(): Promise<User | null> {
+  if (!auth) {
+    throw new Error('Firebase Auth belum dikonfigurasi (VITE_FIREBASE_API_KEY belum tersedia).');
+  }
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+
+  const inIframe = (() => {
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
+
+  const startedAt = Date.now();
+  try {
+    const cred = await signInWithPopup(auth, provider);
+    return cred.user;
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    const elapsed = Date.now() - startedAt;
+
+    // On standalone mobile tabs, browser popup blockers often close popups immediately -> fallback to redirect
+    const shouldTryRedirect =
+      !inIframe &&
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        (code === 'auth/popup-closed-by-user' && elapsed < 2500));
+
+    if (shouldTryRedirect) {
+      await signInWithRedirect(auth, provider);
+      return null;
+    }
+
+    if (inIframe && (code === 'auth/popup-closed-by-user' || code === 'auth/popup-blocked')) {
+      throw new Error(
+        'Popup login diblokir/ditutup oleh browser di dalam frame preview. Buka halaman ini langsung di tab baru Chrome untuk login Google Admin.'
+      );
+    }
+
+    throw err;
+  }
+}
+
+export async function signOutAdmin(): Promise<void> {
+  if (!auth) return;
+  await signOut(auth);
+}
+
+async function getRestAuthHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  if (auth?.currentUser) {
+    try {
+      const token = await auth.currentUser.getIdToken();
+      if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+    } catch {}
+  }
+  return headers;
+}
 
 function readCookie(name: string): string | null {
   if (typeof document === 'undefined') return null;
@@ -140,6 +322,10 @@ function generateFirestoreId(): string {
     out += chars.charAt(Math.floor(Math.random() * chars.length));
   }
   return out;
+}
+
+function isValidFirestoreDocId(id: string): boolean {
+  return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
 }
 
 /**
@@ -204,7 +390,7 @@ function decodeFirestoreInt(field: any): number {
   if (!field) return 0;
   const raw = field.integerValue ?? field.doubleValue ?? 0;
   const num = Number(raw);
-  return Number.isFinite(num) ? num : 0;
+  return Number.isFinite(num) ? Math.max(0, Math.trunc(num)) : 0;
 }
 
 function decodeFirestoreString(field: any, fallback = ''): string {
@@ -222,8 +408,10 @@ function decodeFirestoreTimestampMs(field: any, createTimeIso?: string): number 
 }
 
 async function fetchSiteViewsRest(): Promise<number> {
+  const headers = await getRestAuthHeaders();
   const res = await fetch(`${FIRESTORE_REST_BASE}/site_stats/downloader_zero`, {
-    cache: 'no-store'
+    cache: 'no-store',
+    headers
   });
   if (res.status === 404) return 0;
   if (!res.ok) {
@@ -233,15 +421,116 @@ async function fetchSiteViewsRest(): Promise<number> {
   return decodeFirestoreInt(data?.fields?.totalViews);
 }
 
-async function fetchDownloadActivitiesRest(maxItems = 500): Promise<DownloadActivityRecord[]> {
+async function fetchStatsTotalRest(): Promise<StatsTotalRecord> {
+  const headers = await getRestAuthHeaders();
+  const res = await fetch(`${FIRESTORE_REST_BASE}/stats/total`, {
+    cache: 'no-store',
+    headers
+  });
+  if (res.status === 404) {
+    return { totalSuccess: 0, totalFailed: 0, totalViews: 0, exists: false };
+  }
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => '');
+    throw new Error(bodyText ? `HTTP ${res.status}: ${bodyText.slice(0, 140)}` : `HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  const f = data?.fields || {};
+  return {
+    totalSuccess: decodeFirestoreInt(f.totalSuccess),
+    totalFailed: decodeFirestoreInt(f.totalFailed),
+    totalViews: decodeFirestoreInt(f.totalViews),
+    exists: true
+  };
+}
+
+async function ensureStatsTotalDocumentRest(seedViews = 0): Promise<void> {
+  const docName = `projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/stats/total`;
+  const headers = await getRestAuthHeaders({ 'Content-Type': 'application/json' });
+  const safeViews = Number.isFinite(seedViews) && seedViews > 0 ? Math.trunc(seedViews) : 0;
+
+  const res = await fetch(`${FIRESTORE_REST_BASE}:commit`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      writes: [
+        {
+          update: {
+            name: docName,
+            fields: {
+              totalSuccess: { integerValue: '0' },
+              totalFailed: { integerValue: '0' },
+              totalViews: { integerValue: String(safeViews) }
+            }
+          },
+          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          currentDocument: { exists: false }
+        }
+      ]
+    })
+  });
+
+  // 409 / FAILED_PRECONDITION means stats/total already exists — never overwrite
+  if (!res.ok && res.status !== 409 && res.status !== 400) {
+    throw new Error(`Init stats/total HTTP ${res.status}`);
+  }
+}
+
+async function incrementStatsTotalRest(field: 'totalSuccess' | 'totalFailed' | 'totalViews'): Promise<void> {
+  const docName = `projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/stats/total`;
+  const headers = await getRestAuthHeaders({ 'Content-Type': 'application/json' });
+  const res = await fetch(`${FIRESTORE_REST_BASE}:commit`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      writes: [
+        {
+          transform: {
+            document: docName,
+            fieldTransforms: [
+              { fieldPath: 'totalSuccess', increment: { integerValue: field === 'totalSuccess' ? '1' : '0' } },
+              { fieldPath: 'totalFailed', increment: { integerValue: field === 'totalFailed' ? '1' : '0' } },
+              { fieldPath: 'totalViews', increment: { integerValue: field === 'totalViews' ? '1' : '0' } },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }
+            ]
+          }
+        }
+      ]
+    })
+  });
+  if (!res.ok) {
+    throw new Error(`Stats increment HTTP ${res.status}`);
+  }
+}
+
+function mapRestActivityDocument(docData: any): DownloadActivityRecord | null {
+  if (!docData || !docData.name) return null;
+  const f = docData.fields || {};
+  const id = String(docData.name).split('/').pop() || generateFirestoreId();
+  const mType = decodeFirestoreString(f.mediaType, 'video');
+  return {
+    id,
+    platform: decodeFirestoreString(f.platform, 'unknown'),
+    url: decodeFirestoreString(f.url, '-'),
+    resolution: decodeFirestoreString(f.resolution, '-'),
+    status: decodeFirestoreString(f.status, 'berhasil') === 'gagal' ? 'gagal' : 'berhasil',
+    mediaType: mType === 'audio' || mType === 'photos' || mType === 'file' ? mType : 'video',
+    title: decodeFirestoreString(f.title, ''),
+    visitorId: decodeFirestoreString(f.visitorId, ''),
+    createdAtMs: decodeFirestoreTimestampMs(f.timestamp || f.createdAt, docData.createTime)
+  };
+}
+
+async function runActivityQueryRest(orderField: 'timestamp' | 'createdAt', maxItems: number): Promise<DownloadActivityRecord[]> {
+  const headers = await getRestAuthHeaders({ 'Content-Type': 'application/json' });
   const res = await fetch(`${FIRESTORE_REST_BASE}:runQuery`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     cache: 'no-store',
     body: JSON.stringify({
       structuredQuery: {
         from: [{ collectionId: 'download_activities' }],
-        orderBy: [{ field: { fieldPath: 'createdAt' }, direction: 'DESCENDING' }],
+        orderBy: [{ field: { fieldPath: orderField }, direction: 'DESCENDING' }],
         limit: maxItems
       }
     })
@@ -254,25 +543,20 @@ async function fetchDownloadActivitiesRest(maxItems = 500): Promise<DownloadActi
 
   const records: DownloadActivityRecord[] = [];
   for (const row of rows) {
-    const docData = row?.document;
-    if (!docData || !docData.name) continue;
-    const f = docData.fields || {};
-    const id = String(docData.name).split('/').pop() || generateFirestoreId();
-    const mType = decodeFirestoreString(f.mediaType, 'video');
-    records.push({
-      id,
-      platform: decodeFirestoreString(f.platform, 'unknown'),
-      url: decodeFirestoreString(f.url, '-'),
-      resolution: decodeFirestoreString(f.resolution, '-'),
-      status: decodeFirestoreString(f.status, 'berhasil') === 'gagal' ? 'gagal' : 'berhasil',
-      mediaType:
-        mType === 'audio' || mType === 'photos' || mType === 'file' ? mType : 'video',
-      title: decodeFirestoreString(f.title, ''),
-      visitorId: decodeFirestoreString(f.visitorId, ''),
-      createdAtMs: decodeFirestoreTimestampMs(f.createdAt, docData.createTime)
-    });
+    const mapped = mapRestActivityDocument(row?.document);
+    if (mapped) records.push(mapped);
   }
   return records;
+}
+
+async function fetchDownloadActivitiesRest(maxItems = MAX_ACTIVITY_LOGS): Promise<DownloadActivityRecord[]> {
+  const capped = Math.max(1, Math.min(maxItems, MAX_ACTIVITY_LOGS));
+  const primary = await runActivityQueryRest('timestamp', capped);
+  if (primary.length > 0) {
+    return primary;
+  }
+  // Legacy fallback: records written before the `timestamp` field migration used `createdAt`
+  return await runActivityQueryRest('createdAt', capped);
 }
 
 async function registerWebViewRest(visitorId: string): Promise<void> {
@@ -281,14 +565,13 @@ async function registerWebViewRest(visitorId: string): Promise<void> {
     cache: 'no-store'
   });
   if (checkRes.ok) {
-    // Already counted for this browser/device
     return;
   }
   if (checkRes.status !== 404) {
     throw new Error(`Visitor check HTTP ${checkRes.status}`);
   }
 
-  // 2. Atomically create visitor record (if not exists) and increment totalViews by 1
+  // 2. Atomically create visitor record and increment legacy site_stats/downloader_zero
   const docBase = `projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
   const commitRes = await fetch(`${FIRESTORE_REST_BASE}:commit`, {
     method: 'POST',
@@ -303,9 +586,7 @@ async function registerWebViewRest(visitorId: string): Promise<void> {
               domain: { stringValue: TARGET_WEB_DOMAIN }
             }
           },
-          updateTransforms: [
-            { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }
-          ],
+          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
           currentDocument: { exists: false }
         },
         {
@@ -323,6 +604,13 @@ async function registerWebViewRest(visitorId: string): Promise<void> {
 
   if (!commitRes.ok && commitRes.status !== 409) {
     throw new Error(`Visitor commit HTTP ${commitRes.status}`);
+  }
+
+  // 3. Increment stats/total.totalViews independently so legacy site_stats never fails if rules differ
+  try {
+    await incrementStatsTotalRest('totalViews');
+  } catch (err) {
+    console.warn('[Firebase Stats] Gagal increment totalViews di stats/total:', err);
   }
 }
 
@@ -356,6 +644,7 @@ async function logDownloadActivityRest(payload: {
             }
           },
           updateTransforms: [
+            { fieldPath: 'timestamp', setToServerValue: 'REQUEST_TIME' },
             { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }
           ],
           currentDocument: { exists: false }
@@ -366,6 +655,13 @@ async function logDownloadActivityRest(payload: {
   if (!res.ok) {
     throw new Error(`Activity commit HTTP ${res.status}`);
   }
+
+  // Update persistent stats/total using atomic increment(1)
+  try {
+    await incrementStatsTotalRest(payload.status === 'berhasil' ? 'totalSuccess' : 'totalFailed');
+  } catch (err) {
+    console.warn('[Firebase Stats] Gagal increment statistik di stats/total:', err);
+  }
 }
 
 // ---------- Public Firebase / Firestore API ----------
@@ -374,7 +670,7 @@ let viewRegistrationInFlight = false;
 
 /**
  * Records exactly 1 view per browser/device for https://downloader-zero.vercel.app/
- * permanently in Firestore. Works both with Web SDK and REST fallback.
+ * permanently in Firestore (both `site_stats/downloader_zero` and `stats/total`).
  */
 export async function registerWebViewOnce(): Promise<void> {
   if (!isDownloaderWebContext() || viewRegistrationInFlight) return;
@@ -393,11 +689,13 @@ export async function registerWebViewOnce(): Promise<void> {
       const visitorRef = doc(db, 'web_visitors', visitorId);
       const statsRef = doc(db, 'site_stats', 'downloader_zero');
 
+      let countedNewVisitor = false;
       await runTransaction(db, async (tx) => {
         const visitorSnap = await tx.get(visitorRef);
         if (visitorSnap.exists()) {
           return;
         }
+        countedNewVisitor = true;
 
         const statsSnap = await tx.get(statsRef);
         const currentViews =
@@ -425,6 +723,23 @@ export async function registerWebViewOnce(): Promise<void> {
           createdAt: serverTimestamp()
         });
       });
+
+      if (countedNewVisitor) {
+        try {
+          await setDoc(
+            doc(db, 'stats', 'total'),
+            {
+              totalSuccess: increment(0),
+              totalFailed: increment(0),
+              totalViews: increment(1),
+              updatedAt: serverTimestamp()
+            },
+            { merge: true }
+          );
+        } catch (err) {
+          console.warn('[Firebase Stats] Gagal increment totalViews di stats/total:', err);
+        }
+      }
     } else {
       await registerWebViewRest(visitorId);
     }
@@ -438,6 +753,147 @@ export async function registerWebViewOnce(): Promise<void> {
   } finally {
     viewRegistrationInFlight = false;
   }
+}
+
+/**
+ * Ensures the `stats/total` document exists (without overwriting existing counters).
+ * Seeds `totalViews` from `site_stats/downloader_zero` only when initializing for the first time.
+ */
+export async function ensureStatsTotalDocument(seedViews?: number): Promise<void> {
+  if (!hasAdminAccess()) return;
+  try {
+    let initialViews = typeof seedViews === 'number' && seedViews > 0 ? Math.trunc(seedViews) : 0;
+    if (initialViews === 0) {
+      try {
+        initialViews = db
+          ? await getDoc(doc(db, 'site_stats', 'downloader_zero')).then((s) =>
+              s.exists() && typeof s.data()?.totalViews === 'number' ? s.data().totalViews : 0
+            )
+          : await fetchSiteViewsRest();
+      } catch {
+        initialViews = cachedSiteViews ?? 0;
+      }
+    }
+
+    if (db) {
+      const statsTotalRef = doc(db, 'stats', 'total');
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(statsTotalRef);
+        if (!snap.exists()) {
+          tx.set(statsTotalRef, {
+            totalSuccess: 0,
+            totalFailed: 0,
+            totalViews: initialViews,
+            updatedAt: serverTimestamp()
+          });
+        }
+      });
+    } else {
+      await ensureStatsTotalDocumentRest(initialViews);
+    }
+  } catch (err) {
+    console.warn('[Firebase Stats] Tidak dapat menginisialisasi stats/total:', err);
+  }
+}
+
+/**
+ * Subscribes to persistent statistics document `stats/total` (`totalSuccess`, `totalFailed`, `totalViews`).
+ * Admin-only read for AdminPanelView; never computed from the limited log list.
+ */
+export function subscribeStatsTotal(
+  onUpdate: (stats: StatsTotalRecord) => void,
+  onError?: (message: string) => void
+): Unsubscribe {
+  if (!hasAdminAccess()) {
+    onError?.('Akses ditolak: hanya admin yang dapat melihat statistik.');
+    return () => {};
+  }
+
+  if (cachedStatsTotal !== null) {
+    onUpdate(cachedStatsTotal);
+  }
+
+  let disposed = false;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let unsubSdk: Unsubscribe | null = null;
+  let initAttempted = false;
+
+  const startRestPolling = () => {
+    if (disposed || pollTimer) return;
+    const load = async () => {
+      try {
+        const stats = await fetchStatsTotalRest();
+        if (!stats.exists && !initAttempted) {
+          initAttempted = true;
+          await ensureStatsTotalDocument(cachedSiteViews ?? 0);
+          const afterInit = await fetchStatsTotalRest();
+          if (!disposed) {
+            cachedStatsTotal = afterInit;
+            onUpdate(afterInit);
+          }
+          return;
+        }
+        if (!disposed) {
+          cachedStatsTotal = stats;
+          onUpdate(stats);
+        }
+      } catch (err: any) {
+        if (!disposed && onError) {
+          onError(err?.message || 'Gagal memuat dokumen statistik stats/total dari Firebase.');
+        }
+      }
+    };
+    void load();
+    pollTimer = setInterval(() => {
+      void load();
+    }, 10000);
+  };
+
+  if (db) {
+    const statsRef = doc(db, 'stats', 'total');
+    unsubSdk = onSnapshot(
+      statsRef,
+      (snap) => {
+        if (disposed) return;
+        if (snap.exists()) {
+          const d = snap.data() || {};
+          const record: StatsTotalRecord = {
+            totalSuccess: typeof d.totalSuccess === 'number' && !isNaN(d.totalSuccess) ? Math.max(0, d.totalSuccess) : 0,
+            totalFailed: typeof d.totalFailed === 'number' && !isNaN(d.totalFailed) ? Math.max(0, d.totalFailed) : 0,
+            totalViews: typeof d.totalViews === 'number' && !isNaN(d.totalViews) ? Math.max(0, d.totalViews) : 0,
+            exists: true
+          };
+          cachedStatsTotal = record;
+          onUpdate(record);
+        } else {
+          if (!initAttempted) {
+            initAttempted = true;
+            void ensureStatsTotalDocument(cachedSiteViews ?? 0);
+          }
+          const emptyRecord: StatsTotalRecord = {
+            totalSuccess: 0,
+            totalFailed: 0,
+            totalViews: cachedSiteViews ?? 0,
+            exists: false
+          };
+          cachedStatsTotal = emptyRecord;
+          onUpdate(emptyRecord);
+        }
+      },
+      (err) => {
+        console.warn('[Firebase Stats] SDK listener error:', buildFirestoreErrorInfo(err, OperationType.GET, 'stats/total'));
+        startRestPolling();
+      }
+    );
+  } else {
+    startRestPolling();
+  }
+
+  return () => {
+    disposed = true;
+    if (unsubSdk) unsubSdk();
+    if (pollTimer) clearInterval(pollTimer);
+  };
 }
 
 /**
@@ -519,7 +975,8 @@ export interface LogDownloadActivityInput {
 }
 
 /**
- * Records a single download attempt permanently into Firestore `download_activities`.
+ * Records a single download attempt into Firestore `download_activities` (with `timestamp`)
+ * and atomically updates `stats/total` (`totalSuccess` / `totalFailed`) via `increment(1)`.
  */
 export async function logDownloadActivity(input: LogDownloadActivityInput): Promise<void> {
   if (typeof window === 'undefined') return;
@@ -544,8 +1001,25 @@ export async function logDownloadActivity(input: LogDownloadActivityInput): Prom
         mediaType: cleanMediaType,
         title: cleanTitle,
         visitorId,
+        timestamp: serverTimestamp(),
         createdAt: serverTimestamp()
       });
+
+      // Atomic increment(1) on stats/total — keeps totalViews untouched
+      try {
+        await setDoc(
+          doc(db, 'stats', 'total'),
+          {
+            totalSuccess: increment(cleanStatus === 'berhasil' ? 1 : 0),
+            totalFailed: increment(cleanStatus === 'gagal' ? 1 : 0),
+            totalViews: increment(0),
+            updatedAt: serverTimestamp()
+          },
+          { merge: true }
+        );
+      } catch (statsErr) {
+        console.warn('[Firebase Stats] Gagal increment stats/total:', buildFirestoreErrorInfo(statsErr, OperationType.UPDATE, 'stats/total'));
+      }
     } else {
       await logDownloadActivityRest({
         platform: cleanPlatform,
@@ -563,16 +1037,23 @@ export async function logDownloadActivity(input: LogDownloadActivityInput): Prom
 }
 
 /**
- * Subscribes to permanent download activity records for AdminPanelView.
- * Uses Firestore SDK when available, or live REST polling fallback if VITE_FIREBASE_API_KEY is unset.
+ * Subscribes to the latest 50 download activity records for AdminPanelView
+ * using `orderBy('timestamp', 'desc').limit(50)` to minimize Firestore reads.
  */
 export function subscribeDownloadActivities(
   onUpdate: (items: DownloadActivityRecord[]) => void,
   onError?: (message: string) => void,
-  maxItems = 500
+  maxItems = MAX_ACTIVITY_LOGS
 ): Unsubscribe {
+  if (!hasAdminAccess()) {
+    onError?.('Akses ditolak: hanya admin yang dapat melihat log aktivitas.');
+    return () => {};
+  }
+
+  const cappedLimit = Math.max(1, Math.min(maxItems, MAX_ACTIVITY_LOGS));
+
   if (cachedDownloadActivities !== null) {
-    onUpdate(cachedDownloadActivities);
+    onUpdate(cachedDownloadActivities.slice(0, cappedLimit));
   }
 
   let disposed = false;
@@ -583,7 +1064,7 @@ export function subscribeDownloadActivities(
     if (disposed || pollTimer) return;
     const load = async () => {
       try {
-        const items = await fetchDownloadActivitiesRest(maxItems);
+        const items = await fetchDownloadActivitiesRest(cappedLimit);
         if (!disposed) {
           cachedDownloadActivities = items;
           onUpdate(items);
@@ -603,38 +1084,59 @@ export function subscribeDownloadActivities(
   if (db) {
     const q = query(
       collection(db, 'download_activities'),
-      orderBy('createdAt', 'desc'),
-      limit(maxItems)
+      orderBy('timestamp', 'desc'),
+      limit(cappedLimit)
     );
+
+    const mapSnapshot = (docs: any[]): DownloadActivityRecord[] =>
+      docs.map((docSnap) => {
+        const d = docSnap.data() || {};
+        const ts = (d.timestamp || d.createdAt) as Timestamp | undefined;
+        const createdAtMs = ts && typeof ts.toMillis === 'function' ? ts.toMillis() : Date.now();
+        return {
+          id: docSnap.id,
+          platform: String(d.platform || 'unknown'),
+          url: String(d.url || '-'),
+          resolution: String(d.resolution || '-'),
+          status: d.status === 'gagal' ? 'gagal' : 'berhasil',
+          mediaType:
+            d.mediaType === 'audio' || d.mediaType === 'photos' || d.mediaType === 'file'
+              ? d.mediaType
+              : 'video',
+          title: String(d.title || ''),
+          visitorId: String(d.visitorId || ''),
+          createdAtMs
+        };
+      });
 
     unsubSdk = onSnapshot(
       q,
-      (snapshot) => {
+      async (snapshot) => {
         if (disposed) return;
-        const items: DownloadActivityRecord[] = snapshot.docs.map((docSnap) => {
-          const d = docSnap.data() || {};
-          const ts = d.createdAt as Timestamp | undefined;
-          const createdAtMs = ts && typeof ts.toMillis === 'function' ? ts.toMillis() : Date.now();
-          return {
-            id: docSnap.id,
-            platform: String(d.platform || 'unknown'),
-            url: String(d.url || '-'),
-            resolution: String(d.resolution || '-'),
-            status: d.status === 'gagal' ? 'gagal' : 'berhasil',
-            mediaType:
-              d.mediaType === 'audio' || d.mediaType === 'photos' || d.mediaType === 'file'
-                ? d.mediaType
-                : 'video',
-            title: String(d.title || ''),
-            visitorId: String(d.visitorId || ''),
-            createdAtMs
-          };
-        });
-        cachedDownloadActivities = items;
-        onUpdate(items);
+        let items = mapSnapshot(snapshot.docs);
+
+        // Legacy fallback when no documents have the `timestamp` field yet
+        if (items.length === 0) {
+          try {
+            const legacyQ = query(
+              collection(db!, 'download_activities'),
+              orderBy('createdAt', 'desc'),
+              limit(cappedLimit)
+            );
+            const legacySnap = await getDocs(legacyQ);
+            if (!disposed && !legacySnap.empty) {
+              items = mapSnapshot(legacySnap.docs);
+            }
+          } catch {}
+        }
+
+        if (!disposed) {
+          cachedDownloadActivities = items;
+          onUpdate(items);
+        }
       },
       (err) => {
-        console.warn('[Firebase Activity] SDK listener fallback ke REST:', err);
+        console.warn('[Firebase Activity] SDK listener fallback ke REST:', buildFirestoreErrorInfo(err, OperationType.LIST, 'download_activities'));
         startRestPolling();
       }
     );
@@ -647,4 +1149,106 @@ export function subscribeDownloadActivities(
     if (unsubSdk) unsubSdk();
     if (pollTimer) clearInterval(pollTimer);
   };
+}
+
+/**
+ * Deletes a single download log from `download_activities` (ADMIN ONLY).
+ * Does NOT touch `stats/total`, `site_stats`, or `web_visitors`.
+ */
+export async function deleteDownloadActivity(activityId: string): Promise<void> {
+  assertAdminAccess();
+  if (!isValidFirestoreDocId(activityId)) {
+    throw new Error('ID log aktivitas tidak valid.');
+  }
+
+  const docPath = `download_activities/${activityId}`;
+  if (db) {
+    try {
+      await deleteDoc(doc(db, 'download_activities', activityId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, docPath);
+    }
+  } else {
+    const headers = await getRestAuthHeaders();
+    const res = await fetch(`${FIRESTORE_REST_BASE}/download_activities/${encodeURIComponent(activityId)}`, {
+      method: 'DELETE',
+      headers
+    });
+    if (!res.ok && res.status !== 404) {
+      const msg = await res.text().catch(() => '');
+      throw new Error(msg ? `Gagal menghapus log (HTTP ${res.status}): ${msg.slice(0, 140)}` : `Gagal menghapus log (HTTP ${res.status})`);
+    }
+  }
+
+  if (cachedDownloadActivities) {
+    cachedDownloadActivities = cachedDownloadActivities.filter((item) => item.id !== activityId);
+  }
+}
+
+/**
+ * Deletes all download log documents in `download_activities` in batches (ADMIN ONLY).
+ * NEVER modifies or deletes `stats/total`, `site_stats`, or `web_visitors`.
+ */
+export async function deleteAllDownloadActivities(): Promise<number> {
+  assertAdminAccess();
+
+  let totalDeleted = 0;
+
+  if (db) {
+    try {
+      while (true) {
+        const snap = await getDocs(query(collection(db, 'download_activities'), limit(200)));
+        if (snap.empty) break;
+
+        const batch = writeBatch(db);
+        for (const docSnap of snap.docs) {
+          batch.delete(docSnap.ref);
+        }
+        await batch.commit();
+        totalDeleted += snap.size;
+
+        if (snap.size < 200) break;
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'download_activities');
+    }
+  } else {
+    const headers = await getRestAuthHeaders({ 'Content-Type': 'application/json' });
+    while (true) {
+      const listRes = await fetch(
+        `${FIRESTORE_REST_BASE}/download_activities?pageSize=200&mask.fieldPaths=__name__`,
+        { cache: 'no-store', headers }
+      );
+      if (!listRes.ok) {
+        const msg = await listRes.text().catch(() => '');
+        throw new Error(msg ? `Gagal mengambil log untuk dihapus (HTTP ${listRes.status})` : `HTTP ${listRes.status}`);
+      }
+      const listJson = await listRes.json();
+      const docs: Array<{ name?: string }> = Array.isArray(listJson?.documents) ? listJson.documents : [];
+      if (docs.length === 0) break;
+
+      const writes = docs
+        .map((d) => d.name)
+        .filter((name): name is string => typeof name === 'string' && name.length > 0)
+        .map((name) => ({ delete: name }));
+
+      if (writes.length === 0) break;
+
+      const commitRes = await fetch(`${FIRESTORE_REST_BASE}:commit`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ writes })
+      });
+      if (!commitRes.ok) {
+        const msg = await commitRes.text().catch(() => '');
+        throw new Error(msg ? `Gagal menghapus semua log (HTTP ${commitRes.status}): ${msg.slice(0, 140)}` : `HTTP ${commitRes.status}`);
+      }
+
+      totalDeleted += writes.length;
+      if (!listJson?.nextPageToken || docs.length < 200) break;
+    }
+  }
+
+  cachedDownloadActivities = [];
+  return totalDeleted;
 }

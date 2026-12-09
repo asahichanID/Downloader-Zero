@@ -62,7 +62,8 @@ import type {
   ServerMode,
   AudioTrack,
   SongInfo,
-  UiMode
+  UiMode,
+  ClipboardPermissionStatus
 } from './types/index.ts';
 
 const PRESERVED_SESSION_KEY = 'dz_preserved_session_v1';
@@ -141,6 +142,8 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [completedCountdown, setCompletedCountdown] = useState<number>(3);
   const [completedLabel, setCompletedLabel] = useState<string>('');
+  const [chromeDownloadHref, setChromeDownloadHref] = useState<string | null>(null);
+  const [chromeDownloadFilename, setChromeDownloadFilename] = useState<string | null>(null);
   const [selectedTeraboxFileIds, setSelectedTeraboxFileIds] = useState<string[]>(() => initialSnap?.selectedTeraboxFileIds || []);
   const [selectedSpotifyTrackId, setSelectedSpotifyTrackId] = useState<string | null>(() => initialSnap?.selectedSpotifyTrackId ?? null);
   const [spotifyPlayTrigger, setSpotifyPlayTrigger] = useState<number>(0);
@@ -155,6 +158,34 @@ export default function App() {
       return false;
     }
   });
+  const [autoClipboard, setAutoClipboard] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('dz_auto_clipboard') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [clipboardPermission, setClipboardPermission] = useState<ClipboardPermissionStatus>(() => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+      return 'prompt';
+    }
+    return 'unsupported';
+  });
+  const [autoClipboardNotice, setAutoClipboardNotice] = useState<PlatformType | null>(null);
+  const autoClipboardRef = useRef<boolean>(autoClipboard);
+  autoClipboardRef.current = autoClipboard;
+  const clipboardPermissionRef = useRef<ClipboardPermissionStatus>(clipboardPermission);
+  clipboardPermissionRef.current = clipboardPermission;
+  const lastHandledClipboardRef = useRef<string>('');
+  const urlRef = useRef<string>(url);
+  urlRef.current = url;
+  const berandaStageRef = useRef<BerandaStage>(berandaStage);
+  berandaStageRef.current = berandaStage;
+  const activeTabRef = useRef<TabType>(activeTab);
+  activeTabRef.current = activeTab;
+  const clipboardReadInFlightRef = useRef<boolean>(false);
+  const gesturePromptAttemptedRef = useRef<boolean>(false);
+  const autoClipboardTimerRef = useRef<number | null>(null);
   const [instantStage, setInstantStage] = useState<InstantModalStage>('select');
   const [instantProgress, setInstantProgress] = useState<number>(0);
   const [instantStatusText, setInstantStatusText] = useState<string>('');
@@ -541,6 +572,8 @@ export default function App() {
       setDownloadStatusText('');
       setErrorMessage(null);
       setCompletedLabel('');
+      setChromeDownloadHref(null);
+      setChromeDownloadFilename(null);
       setSelectedTeraboxFileIds([]);
       setSelectedSpotifyTrackId(null);
     }, 3000);
@@ -572,6 +605,8 @@ export default function App() {
     setDownloadStatusText('');
     setErrorMessage(null);
     setCompletedLabel('');
+    setChromeDownloadHref(null);
+    setChromeDownloadFilename(null);
     setSelectedTeraboxFileIds([]);
     setSelectedSpotifyTrackId(null);
   }, []);
@@ -588,6 +623,9 @@ export default function App() {
     const cleaned = hasShareText ? extractCleanUrl(newUrl) : newUrl;
     setUrl(cleaned);
     setErrorMessage(null);
+    if (!cleaned.trim()) {
+      setAutoClipboardNotice(null);
+    }
 
     if (cleaned.trim()) {
       const detected = detectPlatform(cleaned);
@@ -599,6 +637,202 @@ export default function App() {
       }
     }
   }, []);
+
+  const showAutoClipboardNotice = useCallback((platform: PlatformType) => {
+    if (autoClipboardTimerRef.current) {
+      window.clearTimeout(autoClipboardTimerRef.current);
+      autoClipboardTimerRef.current = null;
+    }
+    setAutoClipboardNotice(platform);
+    autoClipboardTimerRef.current = window.setTimeout(() => {
+      setAutoClipboardNotice(null);
+      autoClipboardTimerRef.current = null;
+    }, 4500);
+  }, []);
+
+  const scanClipboardForSupportedUrl = useCallback(async (options?: { force?: boolean; userInitiated?: boolean }): Promise<boolean> => {
+    if (!options?.userInitiated && !autoClipboardRef.current) {
+      return false;
+    }
+    if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+      setClipboardPermission('unsupported');
+      clipboardPermissionRef.current = 'unsupported';
+      return false;
+    }
+    if (!options?.userInitiated && typeof document !== 'undefined' && !document.hasFocus()) {
+      return false;
+    }
+    if (clipboardReadInFlightRef.current) {
+      return false;
+    }
+
+    clipboardReadInFlightRef.current = true;
+    try {
+      const rawText = await navigator.clipboard.readText();
+      setClipboardPermission('granted');
+      clipboardPermissionRef.current = 'granted';
+      gesturePromptAttemptedRef.current = false;
+
+      if (!autoClipboardRef.current && !options?.force) {
+        return false;
+      }
+
+      const cleaned = extractCleanUrl(rawText || '');
+      if (!cleaned || !/^https?:\/\//i.test(cleaned)) {
+        return false;
+      }
+      const detected = detectPlatform(cleaned);
+      if (detected === 'unknown') {
+        return false;
+      }
+
+      if (berandaStageRef.current === 'idle') {
+        const currentUrlTrimmed = urlRef.current.trim();
+        const isNewClipboardUrl = Boolean(options?.force) || cleaned !== lastHandledClipboardRef.current;
+        const canReplaceInput =
+          !currentUrlTrimmed ||
+          currentUrlTrimmed === lastHandledClipboardRef.current ||
+          Boolean(options?.force);
+
+        if (isNewClipboardUrl && canReplaceInput) {
+          lastHandledClipboardRef.current = cleaned;
+          handleUrlChange(cleaned);
+          showAutoClipboardNotice(detected);
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      try {
+        if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+          const perm = await navigator.permissions.query({ name: 'clipboard-read' as PermissionName });
+          const nextState: ClipboardPermissionStatus =
+            perm.state === 'granted' || perm.state === 'denied' ? perm.state : 'prompt';
+          setClipboardPermission(nextState);
+          clipboardPermissionRef.current = nextState;
+        }
+      } catch {}
+      return false;
+    } finally {
+      clipboardReadInFlightRef.current = false;
+    }
+  }, [handleUrlChange, showAutoClipboardNotice]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+      setClipboardPermission('unsupported');
+      clipboardPermissionRef.current = 'unsupported';
+      return;
+    }
+
+    let permStatus: PermissionStatus | null = null;
+    let isDisposed = false;
+
+    const syncPermissionsAndScan = async () => {
+      try {
+        if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+          permStatus = await navigator.permissions.query({ name: 'clipboard-read' as PermissionName });
+          if (isDisposed) return;
+          const initialState: ClipboardPermissionStatus =
+            permStatus.state === 'granted' || permStatus.state === 'denied' ? permStatus.state : 'prompt';
+          setClipboardPermission(initialState);
+          clipboardPermissionRef.current = initialState;
+
+          permStatus.onchange = () => {
+            if (!permStatus || isDisposed) return;
+            const updatedState: ClipboardPermissionStatus =
+              permStatus.state === 'granted' || permStatus.state === 'denied' ? permStatus.state : 'prompt';
+            setClipboardPermission(updatedState);
+            clipboardPermissionRef.current = updatedState;
+            if (updatedState === 'granted' && autoClipboardRef.current) {
+              void scanClipboardForSupportedUrl({ force: true });
+            }
+          };
+
+          if (initialState === 'granted' && autoClipboardRef.current) {
+            void scanClipboardForSupportedUrl();
+          }
+          return;
+        }
+      } catch {}
+
+      if (autoClipboardRef.current) {
+        void scanClipboardForSupportedUrl();
+      }
+    };
+
+    void syncPermissionsAndScan();
+
+    const handleWindowFocus = () => {
+      gesturePromptAttemptedRef.current = false;
+      if (autoClipboardRef.current) {
+        void scanClipboardForSupportedUrl();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        gesturePromptAttemptedRef.current = false;
+        if (autoClipboardRef.current) {
+          void scanClipboardForSupportedUrl();
+        }
+      }
+    };
+
+    const handleFirstUserGesture = () => {
+      if (!autoClipboardRef.current) return;
+      if (clipboardPermissionRef.current !== 'prompt') return;
+      if (gesturePromptAttemptedRef.current) return;
+      gesturePromptAttemptedRef.current = true;
+      void scanClipboardForSupportedUrl({ userInitiated: true });
+    };
+
+    window.addEventListener('focus', handleWindowFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    document.addEventListener('click', handleFirstUserGesture, false);
+
+    return () => {
+      isDisposed = true;
+      if (permStatus) {
+        permStatus.onchange = null;
+      }
+      if (autoClipboardTimerRef.current) {
+        window.clearTimeout(autoClipboardTimerRef.current);
+        autoClipboardTimerRef.current = null;
+      }
+      window.removeEventListener('focus', handleWindowFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      document.removeEventListener('click', handleFirstUserGesture, false);
+    };
+  }, [scanClipboardForSupportedUrl]);
+
+  useEffect(() => {
+    if (autoClipboard && berandaStage === 'idle' && clipboardPermission === 'granted') {
+      void scanClipboardForSupportedUrl();
+    }
+  }, [autoClipboard, berandaStage, activeTab, clipboardPermission, scanClipboardForSupportedUrl]);
+
+  const handleClearUrlInput = useCallback(() => {
+    const existing = extractCleanUrl(urlRef.current) || urlRef.current.trim();
+    if (existing) {
+      lastHandledClipboardRef.current = existing;
+    }
+    setUrl('');
+    setAutoClipboardNotice(null);
+    setErrorMessage(null);
+  }, []);
+
+  const handleManualPasteSuccess = useCallback((cleanUrl: string) => {
+    lastHandledClipboardRef.current = cleanUrl;
+    setClipboardPermission('granted');
+    clipboardPermissionRef.current = 'granted';
+    setAutoClipboardNotice(null);
+  }, []);
+
+  const handleRequestClipboardPermission = useCallback(() => {
+    gesturePromptAttemptedRef.current = true;
+    void scanClipboardForSupportedUrl({ force: true, userInitiated: true });
+  }, [scanClipboardForSupportedUrl]);
 
   // Helper to map MediaFormat to loader.to format
   const mapFormatForLoader = (fmt: MediaFormat): string => {
@@ -871,6 +1105,21 @@ export default function App() {
     }, 30000);
   };
 
+  // Hand off file download natively to Chrome Download Manager (same-origin attachment endpoint)
+  const triggerChromeNativeDownload = (downloadHref: string, filename: string) => {
+    const dlLink = document.createElement('a');
+    dlLink.style.display = 'none';
+    dlLink.href = downloadHref;
+    dlLink.download = filename || '';
+    document.body.appendChild(dlLink);
+    dlLink.click();
+    setTimeout(() => {
+      try {
+        document.body.removeChild(dlLink);
+      } catch {}
+    }, 5000);
+  };
+
   const runUnifiedSongDetection = useCallback(async ({
     media,
     streamUrl,
@@ -990,7 +1239,260 @@ export default function App() {
     setBerandaStage((prev) => (prev === 'preview' ? 'idle' : prev));
     setErrorMessage(null);
     setDownloadStatusText('');
+    setChromeDownloadHref(null);
+    setChromeDownloadFilename(null);
   }, []);
+
+  // Resolve a single requested MediaFormat on the backend (/api/start-job -> /api/progress -> fallbacks)
+  const resolveFormatStreamOnServer = async (
+    media: MediaMetadata,
+    targetFormat: MediaFormat,
+    customKey: string,
+    onStatus?: (text: string) => void,
+    onProgress?: (pct: number) => void
+  ): Promise<{ resolvedFormat: MediaFormat; finalUrl: string }> => {
+    let resolvedFormat: MediaFormat = targetFormat;
+    let finalUrl = targetFormat.url;
+    let jobId = targetFormat.jobId;
+    let startJobError = '';
+
+    if (!finalUrl || !finalUrl.startsWith('http') || targetFormat.needsResolution) {
+      const loaderFormat = mapFormatForLoader(targetFormat);
+      onStatus?.(`Menyiapkan ${targetFormat.quality || targetFormat.resolution}...`);
+
+      const tryStartJob = async (srvMode: ServerMode) => {
+        const startRes = await fetch('/api/start-job', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            platform: media.platform,
+            format: loaderFormat,
+            formatId: targetFormat.id,
+            resolution: targetFormat.resolution,
+            quality: targetFormat.quality,
+            type: targetFormat.type,
+            url: media.url,
+            server: srvMode,
+            apiKey: customKey
+          })
+        });
+        const ct = startRes.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const startData = await startRes.json();
+          if (startRes.ok && startData.downloadUrl) {
+            finalUrl = startData.downloadUrl;
+            resolvedFormat = {
+              ...resolvedFormat,
+              url: finalUrl,
+              ...(typeof startData.dashAudioUrl === 'string' && startData.dashAudioUrl.startsWith('http')
+                ? { dashAudioUrl: startData.dashAudioUrl }
+                : {})
+            };
+            return true;
+          }
+          if (startRes.ok && startData.id) {
+            jobId = startData.id;
+            return true;
+          }
+          if (startData?.error) {
+            startJobError = startData.error;
+          }
+        }
+        return false;
+      };
+
+      try {
+        const okFirst = await tryStartJob(serverMode);
+        if (!okFirst && serverMode !== 'auto') {
+          onStatus?.('Mencoba server cadangan...');
+          await tryStartJob(serverMode === 'server1' ? 'server2' : 'auto');
+        }
+      } catch (e: any) {
+        console.warn('Start job notice:', e);
+      }
+
+      if (jobId && (!finalUrl || !finalUrl.startsWith('http'))) {
+        onStatus?.('Sedang menyiapkan media...');
+        let finished = false;
+        let attempts = 0;
+
+        while (!finished && attempts < 25) {
+          attempts++;
+          const pollDelay = attempts <= 4 ? 450 : attempts <= 10 ? 750 : 1000;
+          await new Promise((r) => setTimeout(r, pollDelay));
+          onProgress?.(Math.min(88, 25 + attempts * 3));
+
+          try {
+            const progRes = await fetch(`/api/progress/${encodeURIComponent(jobId)}`);
+            if (progRes.ok) {
+              const pData = await progRes.json();
+              if (pData.success && pData.downloadUrl) {
+                finalUrl = pData.downloadUrl;
+                finished = true;
+                break;
+              } else if (pData.statusText) {
+                onStatus?.(pData.statusText);
+              }
+            }
+          } catch (e) {
+            console.warn('Progress poll notice:', e);
+          }
+        }
+      }
+
+      if (!finalUrl && (media.platform === 'tiktok' || detectPlatform(media.url) === 'tiktok')) {
+        try {
+          const resolved = await resolveTikTokDownload(
+            media.url,
+            targetFormat.id || 'tt-1080',
+            targetFormat.resolution || '1080p',
+            targetFormat.type || 'video',
+            serverMode,
+            customKey
+          );
+          if (resolved && resolved.downloadUrl) {
+            finalUrl = resolved.downloadUrl;
+          }
+        } catch (ttErr) {
+          console.warn('Direct TikTok resolution notice:', ttErr);
+        }
+      }
+    }
+
+    if (!finalUrl || !finalUrl.startsWith('http')) {
+      const directFallback = media.formats.find(
+        (f) => f.type === targetFormat.type && f.isDirect && f.url && f.url.startsWith('http') && !f.url.includes('loader.to')
+      );
+      if (directFallback) {
+        finalUrl = directFallback.url;
+      }
+    }
+
+    if (!finalUrl || typeof finalUrl !== 'string' || !finalUrl.startsWith('http')) {
+      throw new Error(startJobError || 'Tautan media tidak tersedia dari server sumber saat ini.');
+    }
+
+    return { resolvedFormat, finalUrl };
+  };
+
+  // New UI ONLY: resolve only the Original stream during ANALISIS and enter Preview immediately
+  const prepareOriginalAndEnterPreview = async (meta: MediaMetadata) => {
+    const customKey = localStorage.getItem('dz_neoxr_api_key') || '';
+
+    if (meta.platform === 'terabox' && meta.formats[0]) {
+      enterPreviewStage(meta, meta.formats[0], meta.formats[0].url);
+      return;
+    }
+
+    if (meta.platform === 'spotify') {
+      const spFmt = meta.formats.find((f) => f.type === 'audio') || meta.formats[0];
+      if (spFmt) {
+        enterPreviewStage(meta, spFmt, spFmt.url || meta.url);
+        return;
+      }
+    }
+
+    const photoFmt = meta.formats.find((f) => f.type === 'photos');
+    const hasVideoFmt = meta.formats.some((f) => f.type === 'video');
+    if (photoFmt && (meta.isPhotoSlide || !hasVideoFmt)) {
+      enterPreviewStage(meta, photoFmt, photoFmt.url);
+      return;
+    }
+
+    const videoFormats = meta.formats.filter((f) => f.type === 'video');
+    const baseVid =
+      videoFormats.find((f) => (f.resolution || '').toLowerCase() === 'original') ||
+      videoFormats[0] ||
+      meta.formats[0];
+
+    if (!baseVid) {
+      throw new Error('Format media tidak ditemukan untuk tautan ini.');
+    }
+
+    const origFormat: MediaFormat =
+      baseVid.type === 'video'
+        ? {
+            ...baseVid,
+            id: meta.platform === 'tiktok' ? 'tt-original' : baseVid.id || 'video-original',
+            resolution: 'Original',
+            quality: `Original (${baseVid.resolution || 'Asli'})`
+          }
+        : baseVid;
+
+    const cachedPrep = getCachedPrepared(meta.url, origFormat, serverMode, customKey);
+    if (cachedPrep) {
+      setErrorMessage(null);
+      enterPreviewStage(cachedPrep.media, cachedPrep.format, cachedPrep.resolvedUrl);
+      return;
+    }
+
+    const needsServerResolution =
+      !origFormat.url ||
+      !origFormat.url.startsWith('http') ||
+      Boolean(origFormat.needsResolution);
+
+    if (!needsServerResolution) {
+      setErrorMessage(null);
+      setCachedPrepared(meta.url, origFormat, serverMode, customKey, meta, origFormat.url);
+      enterPreviewStage(meta, origFormat, origFormat.url);
+      return;
+    }
+
+    pendingPreparingFormatRef.current = origFormat;
+    setErrorMessage(null);
+    setBerandaStage('preparing');
+    setDownloadProgress(25);
+    setDownloadStatusText('Menganalisis & menyiapkan stream Original...');
+
+    try {
+      const { resolvedFormat, finalUrl } = await resolveFormatStreamOnServer(
+        meta,
+        origFormat,
+        customKey,
+        setDownloadStatusText,
+        setDownloadProgress
+      );
+
+      setCachedPrepared(meta.url, resolvedFormat, serverMode, customKey, meta, finalUrl);
+      setDownloadProgress(100);
+      setDownloadStatusText('Memuat pratinjau...');
+      enterPreviewStage(meta, resolvedFormat, finalUrl);
+
+      if (
+        resolvedFormat.type === 'video' &&
+        (resolvedFormat.extension || 'mp4').toLowerCase() === 'mp4' &&
+        !resolvedFormat.filesizeBytes &&
+        !resolvedFormat.dashAudioUrl
+      ) {
+        const prepareHref = `${buildProxyHref(finalUrl, `preview.${resolvedFormat.extension || 'mp4'}`, meta, true, undefined, resolvedFormat)}&prepare=1`;
+        void fetch(prepareHref, { credentials: 'same-origin' })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((prepJson) => {
+            if (!prepJson || typeof prepJson.size !== 'number' || prepJson.size <= 0) return;
+            const enrichedFmt: MediaFormat = {
+              ...resolvedFormat,
+              filesize: formatBytes(prepJson.size),
+              filesizeBytes: prepJson.size
+            };
+            setCachedPrepared(meta.url, enrichedFmt, serverMode, customKey, meta, finalUrl);
+            setPreparedDownload((prev) =>
+              prev && prev.resolvedUrl === finalUrl ? { ...prev, format: enrichedFmt } : prev
+            );
+          })
+          .catch(() => {});
+      }
+    } catch (err: any) {
+      console.error('New UI Original analysis error:', err);
+      invalidateCacheForUrl(meta.url);
+      setBerandaStage('idle');
+      setPreparedDownload(null);
+      setDownloadProgress(0);
+      setDownloadStatusText('');
+      setErrorMessage(err?.message || 'Gagal menganalisis media. Silakan coba kembali.');
+    } finally {
+      pendingPreparingFormatRef.current = null;
+    }
+  };
 
   const openAfterExtraction = (meta: MediaMetadata) => {
     songDetectSeqRef.current++;
@@ -999,6 +1501,8 @@ export default function App() {
     setInstantSongInfo(meta.songInfo || null);
     setInstantSongLoading(false);
     setBerandaSongLoading(false);
+    setChromeDownloadHref(null);
+    setChromeDownloadFilename(null);
     setMediaData(meta);
     setSelectedPlatform(meta.platform);
     if (meta.platform === 'spotify') {
@@ -1034,6 +1538,12 @@ export default function App() {
           }
         }
       }
+    }
+
+    // New UI mode: NEVER show resolution/type modal; resolve only Original & go directly to Preview
+    if (uiMode === 'new') {
+      void prepareOriginalAndEnterPreview(meta);
+      return;
     }
 
     if (meta.platform === 'terabox' && meta.formats[0]) {
@@ -1079,6 +1589,8 @@ export default function App() {
       setUrl(trimmed);
     }
 
+    lastHandledClipboardRef.current = trimmed;
+    setAutoClipboardNotice(null);
     setErrorMessage(null);
 
     const customKey = localStorage.getItem('dz_neoxr_api_key') || '';
@@ -1660,6 +2172,179 @@ export default function App() {
     return fallbackUrl;
   };
 
+  // New UI ONLY: user selects a specific resolution / MP3 in Preview -> resolve & hand off directly to Chrome
+  const handleNewUiSelectDownloadFormat = async (targetFormat: MediaFormat) => {
+    if (berandaStage !== 'preview' || !preparedDownload) return;
+
+    const { media, resolvedUrl: currentResolvedUrl } = preparedDownload;
+    const customKey = localStorage.getItem('dz_neoxr_api_key') || '';
+
+    setErrorMessage(null);
+    setChromeDownloadHref(null);
+    setChromeDownloadFilename(null);
+    setBerandaStage('downloading');
+    setDownloadProgress(20);
+    setDownloadStatusText(`Menyiapkan ${targetFormat.resolution || targetFormat.quality || 'media'} untuk Chrome...`);
+
+    try {
+      let resolvedFormat: MediaFormat = targetFormat;
+      let finalUrl = targetFormat.url;
+
+      const cachedPrep = getCachedPrepared(media.url, targetFormat, serverMode, customKey);
+      if (cachedPrep) {
+        resolvedFormat = cachedPrep.format;
+        finalUrl = cachedPrep.resolvedUrl;
+      } else if (media.platform === 'spotify') {
+        finalUrl = finalUrl || currentResolvedUrl || media.url;
+      } else if (
+        targetFormat.resolution?.toLowerCase() === 'original' &&
+        currentResolvedUrl &&
+        currentResolvedUrl.startsWith('http')
+      ) {
+        finalUrl = currentResolvedUrl;
+      } else {
+        const needsServerRes =
+          !finalUrl ||
+          !finalUrl.startsWith('http') ||
+          Boolean(targetFormat.needsResolution);
+
+        if (needsServerRes) {
+          try {
+            const resolved = await resolveFormatStreamOnServer(
+              media,
+              targetFormat,
+              customKey,
+              setDownloadStatusText,
+              setDownloadProgress
+            );
+            resolvedFormat = resolved.resolvedFormat;
+            finalUrl = resolved.finalUrl;
+            setCachedPrepared(media.url, resolvedFormat, serverMode, customKey, media, finalUrl);
+          } catch (resErr: any) {
+            if (targetFormat.type === 'audio' && currentResolvedUrl && currentResolvedUrl.startsWith('http')) {
+              finalUrl = currentResolvedUrl;
+            } else {
+              throw resErr;
+            }
+          }
+        } else {
+          setCachedPrepared(media.url, resolvedFormat, serverMode, customKey, media, finalUrl);
+        }
+      }
+
+      if (!finalUrl || !finalUrl.startsWith('http')) {
+        throw new Error('Tautan unduhan tidak tersedia dari server sumber saat ini.');
+      }
+
+      const selectedTrack =
+        media.platform === 'spotify' && media.tracks && media.tracks.length > 0
+          ? media.tracks.find((t) => t.id === selectedSpotifyTrackId) || media.tracks[0]
+          : undefined;
+
+      const effectiveTitle = selectedTrack?.title || media.title || 'media';
+      const effectiveAuthor = selectedTrack?.artist || media.author || media.platform;
+      const effectiveThumb = selectedTrack?.thumbnail || media.thumbnail || '';
+      const effectiveDuration = selectedTrack?.duration || media.duration || (resolvedFormat.type === 'audio' ? 210 : 60);
+      const effectiveDurationFmt = selectedTrack?.durationFormatted || media.durationFormatted || formatDuration(effectiveDuration);
+
+      let effectiveUrl = finalUrl;
+      if (media.platform === 'spotify' && selectedTrack) {
+        const trackId = selectedTrack.id?.replace(/^sp-track-/, '') || '';
+        effectiveUrl =
+          selectedTrack.url?.startsWith('http') && !selectedTrack.url.includes('mp3-preview')
+            ? selectedTrack.url
+            : `https://open.spotify.com/track/${trackId || selectedTrack.id}`;
+      } else if (resolvedFormat.type === 'photos') {
+        const singlePhotoUrl = (media.images && media.images[0]) || finalUrl;
+        if (singlePhotoUrl && singlePhotoUrl.startsWith('http')) {
+          effectiveUrl = singlePhotoUrl;
+        }
+      }
+
+      const rawExt = resolvedFormat.extension || (resolvedFormat.type === 'audio' ? 'mp3' : resolvedFormat.type === 'photos' ? 'jpg' : 'mp4');
+      const ext =
+        resolvedFormat.type === 'photos' && rawExt === 'zip'
+          ? (/\.(png)(?:[?#]|$)/i.test(effectiveUrl) ? 'png' : 'jpg')
+          : rawExt;
+      const sanitizedTitle = effectiveTitle.slice(0, 40).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const rawResTag =
+        resolvedFormat.type === 'photos'
+          ? 'Ultra_HD'
+          : (resolvedFormat.resolution || resolvedFormat.quality.split(' ')[0] || (resolvedFormat.type === 'audio' ? 'Audio' : 'Original'));
+      const resTag = rawResTag.replace(/\s+/g, '_');
+      const filename = `DownloaderZero_${sanitizedTitle}_${resTag}.${ext}`;
+
+      const effectiveFormatForProxy: MediaFormat =
+        resolvedFormat.type === 'photos'
+          ? { ...resolvedFormat, resolution: 'Ultra HD', quality: 'Foto Ultra HD' }
+          : resolvedFormat;
+
+      const downloadHref = buildProxyHref(effectiveUrl, filename, media, false, selectedTrack, effectiveFormatForProxy);
+
+      setDownloadProgress(88);
+      setDownloadStatusText('Meneruskan unduhan ke Chrome...');
+      triggerChromeNativeDownload(downloadHref, filename);
+
+      setChromeDownloadHref(downloadHref);
+      setChromeDownloadFilename(filename);
+
+      const finalThumbnail =
+        effectiveThumb || (media.platform === 'spotify' ? 'https://open.spotifycdn.com/cdn/images/favicon.0f31d2ea.ico' : '');
+      const resolvedQualityLabel = effectiveFormatForProxy.quality || (resolvedFormat.type === 'audio' ? '320 kbps' : 'Original');
+      const resolvedResLabel = effectiveFormatForProxy.resolution || (resolvedFormat.type === 'audio' ? '320 kbps' : 'Original');
+
+      await saveDownloadedMedia({
+        sourceUrl: media.url,
+        platform: media.platform,
+        title: effectiveTitle || 'Media DownloaderZero',
+        author: effectiveAuthor || media.platform,
+        artist: effectiveAuthor,
+        album: selectedTrack?.album || media.album,
+        thumbnail: finalThumbnail,
+        duration: effectiveDuration,
+        durationFormatted: effectiveDurationFmt,
+        quality: resolvedQualityLabel,
+        resolution: resolvedResLabel,
+        mediaType: resolvedFormat.type,
+        extension: ext as any,
+        filename,
+        filesize: resolvedFormat.filesize || 'Chrome Download',
+        filesizeBytes: resolvedFormat.filesizeBytes || 0,
+        downloadUrl: effectiveUrl,
+        songInfo: media.songInfo
+      }).catch(() => {});
+      await loadHistory();
+
+      void logDownloadActivity({
+        platform: media.platform,
+        url: media.url,
+        resolution: resolvedResLabel,
+        status: 'berhasil',
+        mediaType: resolvedFormat.type,
+        title: effectiveTitle || 'Media DownloaderZero'
+      });
+
+      setDownloadProgress(100);
+      setDownloadStatusText('Unduhan diteruskan ke Chrome!');
+      setCompletedLabel('Unduhan Dimulai di Chrome!');
+      setBerandaStage('completed');
+    } catch (err: any) {
+      console.error('New UI Chrome download error:', err);
+      void logDownloadActivity({
+        platform: media.platform,
+        url: media.url,
+        resolution: targetFormat.resolution || targetFormat.quality || '-',
+        status: 'gagal',
+        mediaType: targetFormat.type,
+        title: media.title || ''
+      });
+      setBerandaStage('preview');
+      setDownloadProgress(0);
+      setDownloadStatusText('');
+      setErrorMessage(err?.message || 'Gagal menyiapkan tautan unduhan untuk Chrome.');
+    }
+  };
+
   // Download 1 individual full song from Spotify playlist row button
   const handleDownloadSingleSpotifyTrack = async (track: AudioTrack) => {
     if (!preparedDownload) return;
@@ -1679,6 +2364,43 @@ export default function App() {
       const safeTitle = (track.title || 'Spotify_Track').slice(0, 40).replace(/[^a-zA-Z0-9_-]/g, '_');
       const filename = `DownloaderZero_${safeTitle}_${activeKbps}kbps.mp3`;
       const downloadHref = buildProxyHref(effectiveUrl, filename, media, false, track, targetFormat);
+
+      if (uiMode === 'new') {
+        triggerChromeNativeDownload(downloadHref, filename);
+        setSpotifyTrackStatuses((prev) => ({ ...prev, [trackId]: 'done' }));
+
+        await saveDownloadedMedia({
+          sourceUrl: effectiveUrl || media.url,
+          platform: 'spotify',
+          title: track.title || media.title,
+          author: track.artist || media.author,
+          artist: track.artist || media.author,
+          album: track.album || media.album,
+          thumbnail: track.thumbnail || media.thumbnail || '',
+          duration: track.duration || 200,
+          durationFormatted: track.durationFormatted || formatDuration(track.duration || 200),
+          quality: `${activeKbps} kbps (MP3 Lagu Penuh)`,
+          resolution: `${activeKbps} kbps`,
+          mediaType: 'audio',
+          extension: 'mp3',
+          filename,
+          filesize: 'Chrome Download',
+          filesizeBytes: 0,
+          downloadUrl: effectiveUrl
+        }).catch(() => {});
+
+        await loadHistory();
+        void logDownloadActivity({
+          platform: 'spotify',
+          url: effectiveUrl,
+          resolution: `${activeKbps} kbps`,
+          status: 'berhasil',
+          mediaType: 'audio',
+          title: `${track.artist} - ${track.title}`
+        });
+        return;
+      }
+
       const mp3Blob = await fetchVerifiedMediaBlob(downloadHref, 'mp3');
 
       triggerBlobDownload(mp3Blob, filename);
@@ -1741,6 +2463,39 @@ export default function App() {
       const activeResSlug = 'Ultra_HD';
       const filename = `DownloaderZero_${sanitizedTitle}_foto_${serialTag}_${activeResSlug}.${ext}`;
       const downloadHref = buildProxyHref(photoUrl, filename, media, false);
+
+      if (uiMode === 'new') {
+        triggerChromeNativeDownload(downloadHref, filename);
+        setPhotoDownloadStatuses((prev) => ({ ...prev, [slideIndex]: 'done' }));
+
+        await saveDownloadedMedia({
+          sourceUrl: media.url,
+          platform: media.platform,
+          title: `${media.title || 'Foto Slide'} (Foto #${slideNumber})`,
+          author: media.author || media.platform,
+          thumbnail: photoUrl || media.thumbnail || '',
+          quality: `Foto #${slideNumber} · ${activePhotoResLabel}`,
+          resolution: `Foto #${slideNumber} (${activePhotoResLabel})`,
+          mediaType: 'photos',
+          extension: ext,
+          filename,
+          filesize: 'Chrome Download',
+          filesizeBytes: 0,
+          downloadUrl: photoUrl
+        }).catch(() => {});
+
+        await loadHistory();
+        void logDownloadActivity({
+          platform: media.platform,
+          url: media.url,
+          resolution: `Foto #${slideNumber} ${activePhotoResLabel}`,
+          status: 'berhasil',
+          mediaType: 'photos',
+          title: `${media.title || 'Foto Slide'} #${slideNumber}`
+        });
+        return;
+      }
+
       const photoBlob = await fetchVerifiedMediaBlob(downloadHref, ext);
 
       triggerBlobDownload(photoBlob, filename);
@@ -2117,6 +2872,36 @@ export default function App() {
           const filename = safeName.startsWith('DownloaderZero_') ? safeName : `DownloaderZero_${safeName}`;
           const downloadHref = buildProxyHref(tbFile.url, filename, media, false);
 
+          if (uiMode === 'new') {
+            if (i > 0) {
+              await new Promise((r) => setTimeout(r, 350));
+            }
+            triggerChromeNativeDownload(downloadHref, filename);
+            setChromeDownloadHref(downloadHref);
+            setChromeDownloadFilename(filename);
+            setDownloadProgress(sliceEnd);
+
+            const historyMediaType = tbFile.mediaType === 'audio' ? 'audio' : tbFile.mediaType === 'photos' ? 'photos' : 'video';
+            await saveDownloadedMedia({
+              sourceUrl: media.url,
+              platform: 'terabox',
+              title: tbFile.filename,
+              author: media.author || 'TeraBox Cloud',
+              thumbnail: tbFile.thumbnail || media.thumbnail || '',
+              duration: tbFile.duration || 0,
+              durationFormatted: tbFile.durationFormatted || '',
+              quality: tbFile.size || 'Original',
+              resolution: tbFile.extension.toUpperCase(),
+              mediaType: historyMediaType,
+              extension: (tbFile.extension as any) || 'mp4',
+              filename,
+              filesize: tbFile.size || 'Chrome Download',
+              filesizeBytes: tbFile.sizeBytes || 0,
+              downloadUrl: tbFile.url
+            }).catch(() => {});
+            continue;
+          }
+
           const tbBlob = await fetchVerifiedMediaBlob(downloadHref, tbFile.extension || 'mp4', {
             startPct: sliceStart,
             endPct: sliceEnd,
@@ -2161,13 +2946,15 @@ export default function App() {
           title: filesToDownload.map((f) => f.filename).join(', ')
         });
         setDownloadProgress(100);
-        setDownloadStatusText('Unduhan selesai!');
+        setDownloadStatusText(uiMode === 'new' ? 'Unduhan diteruskan ke Chrome!' : 'Unduhan selesai!');
         setCompletedLabel(
-          filesToDownload.length > 1
-            ? `${filesToDownload.length} File Terunduh!`
-            : filesToDownload[0].mediaType === 'video'
-              ? 'Video Terunduh!'
-              : 'File Terunduh!'
+          uiMode === 'new'
+            ? 'Unduhan Dimulai di Chrome!'
+            : filesToDownload.length > 1
+              ? `${filesToDownload.length} File Terunduh!`
+              : filesToDownload[0].mediaType === 'video'
+                ? 'Video Terunduh!'
+                : 'File Terunduh!'
         );
         setBerandaStage('completed');
         return;
@@ -2479,6 +3266,23 @@ export default function App() {
       return next;
     });
   }, []);
+  const handleToggleAutoClipboard = useCallback(() => {
+    setAutoClipboard((prev) => {
+      const next = !prev;
+      autoClipboardRef.current = next;
+      try {
+        localStorage.setItem('dz_auto_clipboard', next ? '1' : '0');
+      } catch {}
+      if (next) {
+        lastHandledClipboardRef.current = '';
+        gesturePromptAttemptedRef.current = false;
+        void scanClipboardForSupportedUrl({ force: true, userInitiated: true });
+      } else {
+        setAutoClipboardNotice(null);
+      }
+      return next;
+    });
+  }, [scanClipboardForSupportedUrl]);
   const handleCloseTerms = useCallback(() => setIsTermsOpen(false), []);
   const handleCloseFormatModal = useCallback(() => {
     if (instantStageRef.current === 'processing') return;
@@ -2567,10 +3371,14 @@ export default function App() {
                 spotifyPlayTrigger={spotifyPlayTrigger}
                 spotifyTrackStatuses={spotifyTrackStatuses}
                 photoDownloadStatuses={photoDownloadStatuses}
-                onOpenVideoFormatModal={() => {
-                  setBerandaStage('idle');
-                  setIsFormatModalOpen(true);
-                }}
+                onOpenVideoFormatModal={
+                  isNewUi
+                    ? undefined
+                    : () => {
+                        setBerandaStage('idle');
+                        setIsFormatModalOpen(true);
+                      }
+                }
                 onSelectSpotifyTrack={handleSelectSpotifyTrack}
                 onDownloadSingleSpotifyTrack={handleDownloadSingleSpotifyTrack}
                 onDownloadAllSpotifyZip={handleDownloadAllSpotifyZip}
@@ -2587,6 +3395,11 @@ export default function App() {
                   });
                 }}
                 onClickDownload={handleExecuteActualDownload}
+                onSelectNewUiFormat={handleNewUiSelectDownloadFormat}
+                onDownloadAllPhotosZip={handleExecuteActualDownload}
+                chromeDownloadHref={isNewUi ? chromeDownloadHref : null}
+                chromeDownloadFilename={isNewUi ? chromeDownloadFilename : null}
+                onFinishNow={finishInstantDownloadReset}
                 onBackToHome={handleBackFromPreview}
                 uiMode={uiMode}
               />
@@ -2607,6 +3420,12 @@ export default function App() {
                   onDownloadClick={handleDownloadButtonClick}
                   isLoading={isLoading}
                   uiMode={uiMode}
+                  autoClipboard={autoClipboard}
+                  clipboardPermission={clipboardPermission}
+                  autoClipboardNotice={autoClipboardNotice}
+                  onRequestClipboardPermission={handleRequestClipboardPermission}
+                  onClearUrl={handleClearUrlInput}
+                  onManualPasteSuccess={handleManualPasteSuccess}
                 />
               </section>
 
@@ -2659,6 +3478,7 @@ export default function App() {
         {activeTab === 'pengaturan' && (
           isAdmin && isAdminPanelOpen ? (
             <AdminPanelView
+              isAdmin={isAdmin}
               onBackToSettings={handleBackFromAdmin}
             />
           ) : (
@@ -2684,6 +3504,10 @@ export default function App() {
               onOpenBannerSelector={handleOpenBannerSelector}
               instantDownload={instantDownload}
               onToggleInstantDownload={handleToggleInstantDownload}
+              autoClipboard={autoClipboard}
+              onToggleAutoClipboard={handleToggleAutoClipboard}
+              clipboardPermission={clipboardPermission}
+              onRequestClipboardPermission={handleRequestClipboardPermission}
             />
           )
         )}

@@ -6,7 +6,7 @@ import path from 'path';
 import { spawn } from 'child_process';
 import NodeID3 from 'node-id3';
 import ffmpegStaticPath from 'ffmpeg-static';
-import { extractMedia, detectPlatform, resolveTikTokDownload, collectTikTokCandidateUrls, resolveYouTubeServer2, resolveSpotifyFullAudioServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, isNeoxrKeyKnownLimited } from './_utils/scraper.ts';
+import { extractMedia, detectPlatform, resolveTikTokDownload, collectTikTokCandidateUrls, resolveYouTubeServer2, resolveSpotifyFullAudioServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, resolveTeraboxServer2, isNeoxrKeyKnownLimited } from './_utils/scraper.ts';
 import { getTikTokCdnCookieForUrl } from '../src/services/server2/tiktok-s2.ts';
 import { isSafePublicUrl, sanitizeFilename } from '../src/services/security.ts';
 
@@ -1350,8 +1350,17 @@ export default async function handler(req: any, res: any) {
           })());
         }
 
+        if (detected === 'terabox') {
+          tasks.push((async () => {
+            try {
+              const resolvedTb = await resolveTeraboxServer2(sourceUrl, sanitizedFilename);
+              pushCandidate(resolvedTb.downloadUrl);
+            } catch {}
+          })());
+        }
+
         const hasDirectS2Resolver =
-          detected === 'tiktok' || detected === 'youtube' || detected === 'facebook' || detected === 'instagram' || detected === 'pinterest';
+          detected === 'tiktok' || detected === 'youtube' || detected === 'facebook' || detected === 'instagram' || detected === 'pinterest' || detected === 'terabox';
 
         const extractModes: Array<'server1' | 'server2'> =
           reServer === 'server1'

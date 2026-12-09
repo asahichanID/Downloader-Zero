@@ -1,0 +1,135 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true && request.auth.token.email == 'takakuraken550@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidStatsTotal(data) {
+      return data.keys().hasAll(['totalSuccess', 'totalFailed', 'totalViews']) &&
+        data.keys().hasOnly(['totalSuccess', 'totalFailed', 'totalViews', 'updatedAt']) &&
+        data.totalSuccess is int && data.totalSuccess >= 0 &&
+        data.totalFailed is int && data.totalFailed >= 0 &&
+        data.totalViews is int && data.totalViews >= 0 &&
+        (!('updatedAt' in data) || data.updatedAt == request.time);
+    }
+
+    function isValidSiteStats(data) {
+      return data.keys().hasAll(['totalViews']) &&
+        data.keys().hasOnly(['domain', 'totalViews', 'updatedAt']) &&
+        data.totalViews is int && data.totalViews >= 0 &&
+        (!('domain' in data) || (data.domain is string && data.domain.size() <= 200)) &&
+        (!('updatedAt' in data) || data.updatedAt == request.time);
+    }
+
+    function isValidWebVisitor(data, visitorId) {
+      return data.keys().hasAll(['visitorId', 'domain', 'createdAt']) &&
+        data.keys().hasOnly(['visitorId', 'domain', 'createdAt']) &&
+        data.visitorId is string && data.visitorId == visitorId && data.visitorId.size() <= 64 &&
+        data.domain is string && data.domain.size() <= 200 &&
+        data.createdAt == request.time;
+    }
+
+    function isValidDownloadActivity(data) {
+      return data.keys().hasAll(['platform', 'url', 'resolution', 'status', 'mediaType', 'visitorId', 'timestamp']) &&
+        data.keys().hasOnly(['platform', 'url', 'resolution', 'status', 'mediaType', 'title', 'visitorId', 'timestamp', 'createdAt']) &&
+        data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 30 &&
+        data.url is string && data.url.size() >= 1 && data.url.size() <= 1000 &&
+        data.resolution is string && data.resolution.size() >= 1 && data.resolution.size() <= 80 &&
+        data.status in ['berhasil', 'gagal'] &&
+        data.mediaType in ['video', 'audio', 'photos', 'file'] &&
+        (!('title' in data) || (data.title is string && data.title.size() <= 200)) &&
+        data.visitorId is string && data.visitorId.size() >= 1 && data.visitorId.size() <= 64 &&
+        data.timestamp == request.time &&
+        (!('createdAt' in data) || data.createdAt == request.time);
+    }
+
+    // Admin registry (read-only by owner UID)
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && request.auth.uid == userId;
+      allow list, create, update, delete: if false;
+    }
+
+    // Persistent global stats ("stats/total"):
+    // - Only admin can read
+    // - Visitors/downloads can only atomically increment by +1 (never decrement or overwrite)
+    // - Deletion is strictly forbidden so deleting logs never affects statistics or views
+    match /stats/{statId} {
+      allow get: if isValidId(statId) && statId == 'total' && isAdmin();
+      allow list: if false;
+      allow create: if isValidId(statId) && statId == 'total' &&
+        isValidStatsTotal(incoming()) &&
+        incoming().totalSuccess <= 1 &&
+        incoming().totalFailed <= 1 &&
+        incoming().totalViews <= 1;
+      allow update: if isValidId(statId) && statId == 'total' &&
+        isValidStatsTotal(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['totalSuccess', 'totalFailed', 'totalViews', 'updatedAt']) &&
+        incoming().totalSuccess >= existing().totalSuccess &&
+        incoming().totalSuccess <= existing().totalSuccess + 1 &&
+        incoming().totalFailed >= existing().totalFailed &&
+        incoming().totalFailed <= existing().totalFailed + 1 &&
+        incoming().totalViews >= existing().totalViews &&
+        incoming().totalViews <= existing().totalViews + 1;
+      allow delete: if false;
+    }
+
+    // Legacy site_stats ("site_stats/downloader_zero"): protected against deletion
+    match /site_stats/{siteId} {
+      allow get: if isValidId(siteId) && siteId == 'downloader_zero';
+      allow list: if false;
+      allow create: if isValidId(siteId) && siteId == 'downloader_zero' &&
+        isValidSiteStats(incoming()) &&
+        incoming().totalViews <= 1;
+      allow update: if isValidId(siteId) && siteId == 'downloader_zero' &&
+        isValidSiteStats(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['domain', 'totalViews', 'updatedAt']) &&
+        incoming().totalViews >= existing().totalViews &&
+        incoming().totalViews <= existing().totalViews + 1;
+      allow delete: if false;
+    }
+
+    // Unique web visitors: immutable and non-deletable
+    match /web_visitors/{visitorId} {
+      allow get: if isValidId(visitorId);
+      allow list: if false;
+      allow create: if isValidId(visitorId) && isValidWebVisitor(incoming(), visitorId);
+      allow update, delete: if false;
+    }
+
+    // Download activity logs:
+    // - Any client can create a validated log entry on download
+    // - Only admin can read/list and delete logs (single or batch delete)
+    match /download_activities/{activityId} {
+      allow get: if isValidId(activityId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(activityId) && isValidDownloadActivity(incoming());
+      allow update: if false;
+      allow delete: if isValidId(activityId) && isAdmin();
+    }
+  }
+}

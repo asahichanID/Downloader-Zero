@@ -1,0 +1,146 @@
+{
+  "entities": {
+    "StatsTotal": {
+      "title": "StatsTotal",
+      "description": "Global persistent counters for successful downloads, failed downloads, and total web views.",
+      "type": "object",
+      "properties": {
+        "totalSuccess": {
+          "type": "integer",
+          "description": "Total number of successful downloads (updated via increment(1))."
+        },
+        "totalFailed": {
+          "type": "integer",
+          "description": "Total number of failed downloads (updated via increment(1))."
+        },
+        "totalViews": {
+          "type": "integer",
+          "description": "Total unique web views (protected from deletion)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last counter update."
+        }
+      },
+      "required": ["totalSuccess", "totalFailed", "totalViews"]
+    },
+    "SiteStats": {
+      "title": "SiteStats",
+      "description": "Legacy web view statistics document for DownloaderZero.",
+      "type": "object",
+      "properties": {
+        "domain": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Target web domain."
+        },
+        "totalViews": {
+          "type": "integer",
+          "description": "Total unique web views."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": ["totalViews"]
+    },
+    "WebVisitor": {
+      "title": "WebVisitor",
+      "description": "Unique browser/device fingerprint record to prevent duplicate view counting.",
+      "type": "object",
+      "properties": {
+        "visitorId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Deterministic visitor identifier."
+        },
+        "domain": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Target web domain."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the visitor was first recorded."
+        }
+      },
+      "required": ["visitorId", "domain", "createdAt"]
+    },
+    "DownloadActivity": {
+      "title": "DownloadActivity",
+      "description": "Individual download attempt log entry.",
+      "type": "object",
+      "properties": {
+        "platform": {
+          "type": "string",
+          "maxLength": 30,
+          "description": "Source media platform name."
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Source media URL."
+        },
+        "resolution": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Selected resolution or audio bitrate."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["berhasil", "gagal"],
+          "description": "Download outcome."
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["video", "audio", "photos", "file"],
+          "description": "Type of downloaded media."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Media title."
+        },
+        "visitorId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Visitor identifier."
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp used for ordered queries."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp alias for backward compatibility."
+        }
+      },
+      "required": ["platform", "url", "resolution", "status", "mediaType", "visitorId", "timestamp"]
+    }
+  },
+  "firestore": {
+    "/stats/{statId}": {
+      "schema": { "$ref": "#/entities/StatsTotal" },
+      "description": "Persistent global download and view statistics (stats/total)."
+    },
+    "/site_stats/{siteId}": {
+      "schema": { "$ref": "#/entities/SiteStats" },
+      "description": "Legacy unique site view counter (site_stats/downloader_zero)."
+    },
+    "/web_visitors/{visitorId}": {
+      "schema": { "$ref": "#/entities/WebVisitor" },
+      "description": "Unique visitor registry to enforce 1 view per browser/device."
+    },
+    "/download_activities/{activityId}": {
+      "schema": { "$ref": "#/entities/DownloadActivity" },
+      "description": "Download activity logs (latest 50 queried via orderBy('timestamp', 'desc').limit(50))."
+    }
+  }
+}

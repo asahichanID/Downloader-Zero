@@ -14,7 +14,7 @@ dns.setDefaultResultOrder?.('ipv4first');
 net.setDefaultAutoSelectFamily?.(false);
 import NodeID3 from 'node-id3';
 import ffmpegStaticPath from 'ffmpeg-static';
-import { extractMedia, detectPlatform, resolveTikTokDownload, collectTikTokCandidateUrls, resolveYouTubeServer2, resolveSpotifyFullAudioServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, checkNeoxrApiKeyStatus, isNeoxrKeyKnownLimited } from './src/services/scraper.ts';
+import { extractMedia, detectPlatform, resolveTikTokDownload, collectTikTokCandidateUrls, resolveYouTubeServer2, resolveSpotifyFullAudioServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, resolveTeraboxServer2, checkNeoxrApiKeyStatus, isNeoxrKeyKnownLimited } from './src/services/scraper.ts';
 import { getTikTokCdnCookieForUrl } from './src/services/server2/tiktok-s2.ts';
 import { detectSongFromAudioContent, getCachedSongResult, setCachedSongResult } from './src/services/songEngine.ts';
 import { buildMetadataSongHint } from './src/services/songHints.ts';
@@ -167,7 +167,8 @@ async function startServer() {
       candidateUrl.includes('1024tera') ||
       candidateUrl.includes('4funbox') ||
       candidateUrl.includes('nephobox') ||
-      candidateUrl.includes('freeterabox')
+      candidateUrl.includes('freeterabox') ||
+      candidateUrl.includes('momerybox')
     ) {
       return 'https://www.terabox.app/';
     }
@@ -2555,8 +2556,17 @@ async function startServer() {
             })());
           }
 
+          if (detected === 'terabox') {
+            tasks.push((async () => {
+              try {
+                const resolvedTb = await resolveTeraboxServer2(sourceUrl, sanitizedFilename);
+                pushCandidate(resolvedTb.downloadUrl);
+              } catch {}
+            })());
+          }
+
           const hasDirectS2Resolver =
-            detected === 'tiktok' || detected === 'youtube' || detected === 'facebook' || detected === 'instagram' || detected === 'pinterest';
+            detected === 'tiktok' || detected === 'youtube' || detected === 'facebook' || detected === 'instagram' || detected === 'pinterest' || detected === 'terabox';
 
           const extractModes: Array<'server1' | 'server2'> =
             reServer === 'server1'

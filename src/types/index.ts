@@ -6,6 +6,8 @@ export type MediaType = 'video' | 'audio' | 'photos';
 
 export type UiMode = 'new' | 'old';
 
+export type ClipboardPermissionStatus = 'granted' | 'prompt' | 'denied' | 'unsupported';
+
 
 export interface AudioTrack {
   id: string;

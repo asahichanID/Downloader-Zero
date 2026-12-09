@@ -16,9 +16,10 @@ import {
   AlertTriangle,
   Menu,
   Zap,
-  Layout
+  Layout,
+  ClipboardCheck
 } from 'lucide-react';
-import type { ServerMode, UiMode } from '../types/index.ts';
+import type { ServerMode, UiMode, ClipboardPermissionStatus } from '../types/index.ts';
 import type { BannerOptionId } from '../services/bannerStorage.ts';
 
 const ADMIN_ENTER_CODE = 'AA56026';
@@ -44,6 +45,10 @@ interface SettingsFullViewProps {
   onOpenBannerSelector?: () => void;
   instantDownload?: boolean;
   onToggleInstantDownload?: () => void;
+  autoClipboard?: boolean;
+  onToggleAutoClipboard?: () => void;
+  clipboardPermission?: ClipboardPermissionStatus;
+  onRequestClipboardPermission?: () => void;
   uiMode?: UiMode;
   onChangeUiMode?: (mode: UiMode) => void;
 }
@@ -68,6 +73,10 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
   onOpenBannerSelector,
   instantDownload = false,
   onToggleInstantDownload,
+  autoClipboard = true,
+  onToggleAutoClipboard,
+  clipboardPermission = 'prompt',
+  onRequestClipboardPermission,
   uiMode = 'new',
   onChangeUiMode
 }) => {
@@ -636,6 +645,117 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
             }`}
           />
         </button>
+      </div>
+
+      {/* 3b. Izinkan Klip Otomatis */}
+      <div className="dz-card rounded-2xl p-4 space-y-3">
+        <div
+          onClick={() => onToggleAutoClipboard?.()}
+          className="flex items-center justify-between gap-3 cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
+              autoClipboard
+                ? 'bg-emerald-100 dark:bg-emerald-500/20 border-emerald-300 dark:border-emerald-400/40 text-emerald-600 dark:text-emerald-400'
+                : isNew
+                  ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400'
+                  : 'bg-sky-100 dark:bg-cyan-500/15 border-sky-200 dark:border-cyan-400/30 text-sky-600 dark:text-cyan-400'
+            }`}>
+              <ClipboardCheck className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <h3 className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                  Izinkan Klip Otomatis
+                </h3>
+                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                  !autoClipboard
+                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                    : clipboardPermission === 'granted'
+                      ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                      : clipboardPermission === 'denied'
+                        ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                        : 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
+                }`}>
+                  {!autoClipboard
+                    ? 'Nonaktif'
+                    : clipboardPermission === 'granted'
+                      ? 'Aktif · Diizinkan'
+                      : clipboardPermission === 'denied'
+                        ? 'Aktif · Diblokir Chrome'
+                        : clipboardPermission === 'unsupported'
+                          ? 'Aktif · Terbatas'
+                          : 'Aktif · Perlu Izin Chrome'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                Otomatis menempelkan link platform yang baru disalin ke kotak input
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoClipboard}
+            aria-label="Aktifkan Klip Otomatis"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleAutoClipboard?.();
+            }}
+            className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer focus:outline-none ${
+              autoClipboard
+                ? 'bg-emerald-600 border-emerald-600'
+                : isNew
+                  ? 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
+                  : 'bg-slate-200 dark:bg-[#0c1e44] border-slate-300 dark:border-blue-500/30'
+            }`}
+          >
+            <span
+              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                autoClipboard ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+
+        {autoClipboard && clipboardPermission === 'prompt' && (
+          <div className={`pt-2.5 border-t flex items-center justify-between gap-2.5 ${
+            isNew ? 'border-slate-200 dark:border-slate-700/80' : 'border-slate-200 dark:border-blue-500/20'
+          }`}>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+              Fitur tetap aktif. Klik tombol di kanan agar Chrome meminta izin papan klip sekarang.
+            </p>
+            <button
+              type="button"
+              onClick={() => onRequestClipboardPermission?.()}
+              className={`px-3 py-1.5 rounded-lg text-[11px] font-bold text-white shrink-0 cursor-pointer active:scale-95 transition-transform ${
+                isNew
+                  ? 'bg-blue-600 hover:bg-blue-700'
+                  : 'bg-sky-600 hover:bg-sky-500 dark:bg-blue-600 dark:hover:bg-blue-500'
+              }`}
+            >
+              Izinkan Chrome
+            </button>
+          </div>
+        )}
+
+        {autoClipboard && clipboardPermission === 'denied' && (
+          <div className={`pt-2.5 border-t flex items-center justify-between gap-2.5 ${
+            isNew ? 'border-slate-200 dark:border-slate-700/80' : 'border-slate-200 dark:border-blue-500/20'
+          }`}>
+            <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
+              Izin papan klip sedang diblokir Chrome. Buka ikon pengaturan situs di bilah alamat Chrome dan aktifkan Papan Klip (Clipboard).
+            </p>
+            <button
+              type="button"
+              onClick={() => onRequestClipboardPermission?.()}
+              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-100 hover:bg-amber-200 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-200 shrink-0 cursor-pointer"
+            >
+              Cek Izin
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 4. Bersihkan Riwayat */}
