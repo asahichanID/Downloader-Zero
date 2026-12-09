@@ -650,13 +650,19 @@ export default function App() {
     }, 4500);
   }, []);
 
-  const scanClipboardForSupportedUrl = useCallback(async (options?: { force?: boolean; userInitiated?: boolean }): Promise<boolean> => {
+  const scanClipboardForSupportedUrl = useCallback(async (options?: { force?: boolean; userInitiated?: boolean; surfaceBlockedHint?: boolean }): Promise<boolean> => {
     if (!options?.userInitiated && !autoClipboardRef.current) {
       return false;
     }
     if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
       setClipboardPermission('unsupported');
       clipboardPermissionRef.current = 'unsupported';
+      if (options?.surfaceBlockedHint) {
+        setErrorMessage('Browser ini tidak mendukung akses papan klip otomatis. Ketuk kotak link lalu tempel secara manual.');
+      }
+      return false;
+    }
+    if (!options?.userInitiated && clipboardPermissionRef.current !== 'granted') {
       return false;
     }
     if (!options?.userInitiated && typeof document !== 'undefined' && !document.hasFocus()) {
@@ -702,16 +708,27 @@ export default function App() {
         }
       }
       return false;
-    } catch {
+    } catch (err: any) {
+      let resolvedState: ClipboardPermissionStatus = clipboardPermissionRef.current;
+      let queried = false;
       try {
         if (navigator.permissions && typeof navigator.permissions.query === 'function') {
           const perm = await navigator.permissions.query({ name: 'clipboard-read' as PermissionName });
-          const nextState: ClipboardPermissionStatus =
-            perm.state === 'granted' || perm.state === 'denied' ? perm.state : 'prompt';
-          setClipboardPermission(nextState);
-          clipboardPermissionRef.current = nextState;
+          resolvedState = perm.state === 'granted' || perm.state === 'denied' ? perm.state : 'prompt';
+          queried = true;
         }
       } catch {}
+
+      if (!queried && options?.userInitiated && err?.name === 'NotAllowedError') {
+        resolvedState = 'denied';
+      }
+
+      setClipboardPermission(resolvedState);
+      clipboardPermissionRef.current = resolvedState;
+
+      if (options?.surfaceBlockedHint && resolvedState === 'denied') {
+        setErrorMessage('Izin papan klip sedang diblokir Chrome. Ketuk ikon pengaturan/gembok di address bar Chrome lalu aktifkan Papan Klip (Clipboard), atau tempel langsung ke kotak input.');
+      }
       return false;
     } finally {
       clipboardReadInFlightRef.current = false;
@@ -755,17 +772,13 @@ export default function App() {
           return;
         }
       } catch {}
-
-      if (autoClipboardRef.current) {
-        void scanClipboardForSupportedUrl();
-      }
     };
 
     void syncPermissionsAndScan();
 
     const handleWindowFocus = () => {
       gesturePromptAttemptedRef.current = false;
-      if (autoClipboardRef.current) {
+      if (autoClipboardRef.current && clipboardPermissionRef.current === 'granted') {
         void scanClipboardForSupportedUrl();
       }
     };
@@ -773,23 +786,14 @@ export default function App() {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         gesturePromptAttemptedRef.current = false;
-        if (autoClipboardRef.current) {
+        if (autoClipboardRef.current && clipboardPermissionRef.current === 'granted') {
           void scanClipboardForSupportedUrl();
         }
       }
     };
 
-    const handleFirstUserGesture = () => {
-      if (!autoClipboardRef.current) return;
-      if (clipboardPermissionRef.current !== 'prompt') return;
-      if (gesturePromptAttemptedRef.current) return;
-      gesturePromptAttemptedRef.current = true;
-      void scanClipboardForSupportedUrl({ userInitiated: true });
-    };
-
     window.addEventListener('focus', handleWindowFocus);
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    document.addEventListener('click', handleFirstUserGesture, false);
 
     return () => {
       isDisposed = true;
@@ -802,7 +806,6 @@ export default function App() {
       }
       window.removeEventListener('focus', handleWindowFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      document.removeEventListener('click', handleFirstUserGesture, false);
     };
   }, [scanClipboardForSupportedUrl]);
 
@@ -823,15 +826,57 @@ export default function App() {
   }, []);
 
   const handleManualPasteSuccess = useCallback((cleanUrl: string) => {
-    lastHandledClipboardRef.current = cleanUrl;
+    if (cleanUrl) {
+      lastHandledClipboardRef.current = cleanUrl;
+    }
     setClipboardPermission('granted');
     clipboardPermissionRef.current = 'granted';
+    gesturePromptAttemptedRef.current = false;
     setAutoClipboardNotice(null);
   }, []);
 
-  const handleRequestClipboardPermission = useCallback(() => {
+  const handleManualPasteError = useCallback(async (err: unknown) => {
+    let nextState: ClipboardPermissionStatus = clipboardPermissionRef.current;
+    let queried = false;
+    try {
+      if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+        const perm = await navigator.permissions.query({ name: 'clipboard-read' as PermissionName });
+        nextState = perm.state === 'granted' || perm.state === 'denied' ? perm.state : 'prompt';
+        queried = true;
+      }
+    } catch {}
+
+    const errName = (err as any)?.name || '';
+    if (!queried && (errName === 'NotAllowedError' || errName === 'SecurityError')) {
+      nextState = 'denied';
+    } else if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
+      nextState = 'unsupported';
+    }
+
+    setClipboardPermission(nextState);
+    clipboardPermissionRef.current = nextState;
+
+    if (nextState === 'denied') {
+      setErrorMessage('Browser memblokir tombol Tempel otomatis. Aktifkan izin Clipboard di pengaturan situs Chrome (ikon gembok di address bar), atau ketuk tahan kotak link lalu pilih Tempel.');
+    } else {
+      setErrorMessage('Tidak dapat membaca papan klip otomatis. Silakan ketuk tahan kotak link di atas lalu pilih Tempel secara manual.');
+    }
+  }, []);
+
+  const handleEmptyClipboard = useCallback(() => {
+    setErrorMessage('Papan klip sedang kosong. Salin tautan video, audio, atau foto terlebih dahulu lalu ketuk Tempel.');
+  }, []);
+
+  const handleInputClickForClipboard = useCallback(() => {
+    if (!autoClipboardRef.current || clipboardPermissionRef.current !== 'prompt') return;
+    if (gesturePromptAttemptedRef.current) return;
     gesturePromptAttemptedRef.current = true;
     void scanClipboardForSupportedUrl({ force: true, userInitiated: true });
+  }, [scanClipboardForSupportedUrl]);
+
+  const handleRequestClipboardPermission = useCallback(() => {
+    gesturePromptAttemptedRef.current = true;
+    void scanClipboardForSupportedUrl({ force: true, userInitiated: true, surfaceBlockedHint: true });
   }, [scanClipboardForSupportedUrl]);
 
   // Helper to map MediaFormat to loader.to format
@@ -3267,21 +3312,19 @@ export default function App() {
     });
   }, []);
   const handleToggleAutoClipboard = useCallback(() => {
-    setAutoClipboard((prev) => {
-      const next = !prev;
-      autoClipboardRef.current = next;
-      try {
-        localStorage.setItem('dz_auto_clipboard', next ? '1' : '0');
-      } catch {}
-      if (next) {
-        lastHandledClipboardRef.current = '';
-        gesturePromptAttemptedRef.current = false;
-        void scanClipboardForSupportedUrl({ force: true, userInitiated: true });
-      } else {
-        setAutoClipboardNotice(null);
-      }
-      return next;
-    });
+    const next = !autoClipboardRef.current;
+    autoClipboardRef.current = next;
+    setAutoClipboard(next);
+    try {
+      localStorage.setItem('dz_auto_clipboard', next ? '1' : '0');
+    } catch {}
+    if (next) {
+      lastHandledClipboardRef.current = '';
+      gesturePromptAttemptedRef.current = false;
+      void scanClipboardForSupportedUrl({ force: true, userInitiated: true });
+    } else {
+      setAutoClipboardNotice(null);
+    }
   }, [scanClipboardForSupportedUrl]);
   const handleCloseTerms = useCallback(() => setIsTermsOpen(false), []);
   const handleCloseFormatModal = useCallback(() => {
@@ -3426,6 +3469,9 @@ export default function App() {
                   onRequestClipboardPermission={handleRequestClipboardPermission}
                   onClearUrl={handleClearUrlInput}
                   onManualPasteSuccess={handleManualPasteSuccess}
+                  onManualPasteError={handleManualPasteError}
+                  onEmptyClipboard={handleEmptyClipboard}
+                  onInputClickForClipboard={handleInputClickForClipboard}
                 />
               </section>
 

@@ -1,5 +1,5 @@
-import React from 'react';
-import { Link2, X, Download, AlertCircle, Loader2, Clipboard, ScanSearch, ClipboardCheck, Sparkles } from 'lucide-react';
+import React, { useRef } from 'react';
+import { Link2, X, Download, AlertCircle, Loader2, Clipboard, ScanSearch, ClipboardCheck, Sparkles, ShieldAlert } from 'lucide-react';
 import type { PlatformType, UiMode, ClipboardPermissionStatus } from '../types/index.ts';
 
 interface UrlInputCardProps {
@@ -17,6 +17,9 @@ interface UrlInputCardProps {
   onRequestClipboardPermission?: () => void;
   onClearUrl?: () => void;
   onManualPasteSuccess?: (cleanUrl: string) => void;
+  onManualPasteError?: (err: unknown) => void;
+  onEmptyClipboard?: () => void;
+  onInputClickForClipboard?: () => void;
 }
 
 export const UrlInputCard: React.FC<UrlInputCardProps> = React.memo(({
@@ -32,8 +35,13 @@ export const UrlInputCard: React.FC<UrlInputCardProps> = React.memo(({
   autoClipboardNotice = null,
   onRequestClipboardPermission,
   onClearUrl,
-  onManualPasteSuccess
+  onManualPasteSuccess,
+  onManualPasteError,
+  onEmptyClipboard,
+  onInputClickForClipboard
 }) => {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
   const handleClear = () => {
     if (onClearUrl) {
       onClearUrl();
@@ -43,19 +51,30 @@ export const UrlInputCard: React.FC<UrlInputCardProps> = React.memo(({
     onClearError();
   };
 
-  const handlePaste = async () => {
+  const handlePaste = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+      inputRef.current?.focus();
+      onManualPasteError?.(new Error('Clipboard API tidak didukung di browser ini.'));
+      return;
+    }
+
     try {
       const text = await navigator.clipboard.readText();
-      if (text) {
-        const trimmed = text.trim();
+      const trimmed = (text || '').trim();
+      if (trimmed) {
         const urlMatch = trimmed.match(/https?:\/\/[^\s<>"'`]+/i);
         const cleanUrl = urlMatch ? urlMatch[0].replace(/[),.;!?]+$/, '') : trimmed;
         setUrl(cleanUrl);
         onManualPasteSuccess?.(cleanUrl);
         onClearError();
+      } else {
+        onManualPasteSuccess?.('');
+        onEmptyClipboard?.();
       }
-    } catch {
-      // If clipboard permission prompt is blocked, allow user manual paste
+    } catch (err) {
+      inputRef.current?.focus();
+      onManualPasteError?.(err);
     }
   };
 
@@ -92,8 +111,14 @@ export const UrlInputCard: React.FC<UrlInputCardProps> = React.memo(({
 
           {/* Input Field */}
           <input
+            ref={inputRef}
             type="url"
             value={url}
+            onClick={() => {
+              if (!url && autoClipboard && clipboardPermission === 'prompt') {
+                onInputClickForClipboard?.();
+              }
+            }}
             onChange={(e) => {
               setUrl(e.target.value);
               onClearError();
@@ -159,10 +184,32 @@ export const UrlInputCard: React.FC<UrlInputCardProps> = React.memo(({
             </div>
             <button
               type="button"
-              onClick={() => onRequestClipboardPermission?.()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRequestClipboardPermission?.();
+              }}
               className="px-3 py-1 rounded-full bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px] shrink-0 cursor-pointer active:scale-95 transition-transform"
             >
               Izinkan
+            </button>
+          </div>
+        )}
+
+        {autoClipboard && !url && clipboardPermission === 'denied' && (
+          <div className="px-3.5 py-2.5 rounded-2xl bg-amber-50/95 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-700/50 flex items-center justify-between gap-2.5 text-xs">
+            <div className="flex items-center gap-2 min-w-0 text-amber-800 dark:text-amber-200">
+              <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span className="leading-snug">Izin papan klip diblokir Chrome. Buka ikon pengaturan situs di bilah alamat lalu izinkan Clipboard.</span>
+            </div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRequestClipboardPermission?.();
+              }}
+              className="px-3 py-1 rounded-full bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px] shrink-0 cursor-pointer"
+            >
+              Cek Izin
             </button>
           </div>
         )}
@@ -198,8 +245,14 @@ export const UrlInputCard: React.FC<UrlInputCardProps> = React.memo(({
       <div className="w-full h-14 sm:h-[60px] rounded-2xl bg-white dark:bg-[#1f2937] border border-slate-300 dark:border-slate-600 focus-within:border-blue-600 dark:focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-600/15 px-4 flex items-center gap-3 shadow-sm transition-colors">
         <Link2 className="w-5 h-5 text-slate-400 dark:text-slate-500 shrink-0" />
         <input
+          ref={inputRef}
           type="url"
           value={url}
+          onClick={() => {
+            if (!url && autoClipboard && clipboardPermission === 'prompt') {
+              onInputClickForClipboard?.();
+            }
+          }}
           onChange={(e) => {
             setUrl(e.target.value);
             onClearError();
@@ -261,10 +314,32 @@ export const UrlInputCard: React.FC<UrlInputCardProps> = React.memo(({
           </div>
           <button
             type="button"
-            onClick={() => onRequestClipboardPermission?.()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onRequestClipboardPermission?.();
+            }}
             className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-[11px] shrink-0 cursor-pointer transition-colors"
           >
             Izinkan
+          </button>
+        </div>
+      )}
+
+      {autoClipboard && !url && clipboardPermission === 'denied' && (
+        <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/45 border border-amber-200 dark:border-amber-800/60 flex items-center justify-between gap-2.5 text-xs">
+          <div className="flex items-center gap-2 min-w-0 text-amber-800 dark:text-amber-200">
+            <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span className="leading-snug">Izin papan klip diblokir Chrome. Buka ikon pengaturan situs di bilah alamat lalu izinkan Clipboard.</span>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRequestClipboardPermission?.();
+            }}
+            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-[11px] shrink-0 cursor-pointer transition-colors"
+          >
+            Cek Izin
           </button>
         </div>
       )}

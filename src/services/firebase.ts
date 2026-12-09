@@ -13,6 +13,7 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
   doc,
   collection,
   getDoc,
@@ -29,6 +30,7 @@ import {
   orderBy,
   limit,
   serverTimestamp,
+  type Firestore,
   type Timestamp,
   type Unsubscribe
 } from 'firebase/firestore';
@@ -56,7 +58,24 @@ const app = isFirebaseSdkConfigured
   ? (getApps().length > 0 ? getApp() : initializeApp(firebaseConfig))
   : null;
 
-export const db = app ? getFirestore(app) : null;
+function createFirestoreInstance(): Firestore | null {
+  if (!app) return null;
+  if (typeof window === 'undefined') {
+    return getFirestore(app);
+  }
+  try {
+    return initializeFirestore(app, {
+      experimentalForceLongPolling: true,
+      experimentalLongPollingOptions: {
+        timeoutSeconds: 15
+      }
+    });
+  } catch {
+    return getFirestore(app);
+  }
+}
+
+export const db: Firestore | null = createFirestoreInstance();
 export const auth: Auth | null = app ? getAuth(app) : null;
 
 export enum OperationType {
@@ -131,14 +150,31 @@ if (typeof window !== 'undefined' && app && firebaseConfig.measurementId) {
     .catch(() => {});
 }
 
-// Validate Firestore connection on boot when SDK is active
+function isFirestoreNetworkOrOfflineError(error: unknown): boolean {
+  const code = String((error as any)?.code || '').toLowerCase();
+  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    msg.includes('client is offline') ||
+    msg.includes('could not reach cloud firestore backend') ||
+    msg.includes('network') ||
+    msg.includes('timeout')
+  );
+}
+
+// Validate Firestore connection on boot when SDK is active and browser is online
 async function testConnection() {
   if (typeof window === 'undefined' || !db) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    window.addEventListener('online', () => { void testConnection(); }, { once: true });
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'site_stats', 'downloader_zero'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('[Firebase] Client is offline — using Firestore REST fallback.');
+    if (isFirestoreNetworkOrOfflineError(error)) {
+      console.warn('[Firebase] Client is offline or slow — using Firestore REST fallback.');
     }
   }
 }
@@ -686,58 +722,66 @@ export async function registerWebViewOnce(): Promise<void> {
     const visitorId = getStableVisitorId();
 
     if (db) {
-      const visitorRef = doc(db, 'web_visitors', visitorId);
-      const statsRef = doc(db, 'site_stats', 'downloader_zero');
+      try {
+        const visitorRef = doc(db, 'web_visitors', visitorId);
+        const statsRef = doc(db, 'site_stats', 'downloader_zero');
 
-      let countedNewVisitor = false;
-      await runTransaction(db, async (tx) => {
-        const visitorSnap = await tx.get(visitorRef);
-        if (visitorSnap.exists()) {
-          return;
-        }
-        countedNewVisitor = true;
+        let countedNewVisitor = false;
+        await runTransaction(db, async (tx) => {
+          const visitorSnap = await tx.get(visitorRef);
+          if (visitorSnap.exists()) {
+            return;
+          }
+          countedNewVisitor = true;
 
-        const statsSnap = await tx.get(statsRef);
-        const currentViews =
-          statsSnap.exists() && typeof statsSnap.data()?.totalViews === 'number'
-            ? statsSnap.data().totalViews
-            : 0;
+          const statsSnap = await tx.get(statsRef);
+          const currentViews =
+            statsSnap.exists() && typeof statsSnap.data()?.totalViews === 'number'
+              ? statsSnap.data().totalViews
+              : 0;
 
-        if (!statsSnap.exists()) {
-          tx.set(statsRef, {
-            domain: TARGET_WEB_DOMAIN,
-            totalViews: 1,
-            updatedAt: serverTimestamp()
-          });
-        } else {
-          tx.update(statsRef, {
-            domain: TARGET_WEB_DOMAIN,
-            totalViews: currentViews + 1,
-            updatedAt: serverTimestamp()
-          });
-        }
-
-        tx.set(visitorRef, {
-          visitorId,
-          domain: TARGET_WEB_DOMAIN,
-          createdAt: serverTimestamp()
-        });
-      });
-
-      if (countedNewVisitor) {
-        try {
-          await setDoc(
-            doc(db, 'stats', 'total'),
-            {
-              totalSuccess: increment(0),
-              totalFailed: increment(0),
-              totalViews: increment(1),
+          if (!statsSnap.exists()) {
+            tx.set(statsRef, {
+              domain: TARGET_WEB_DOMAIN,
+              totalViews: 1,
               updatedAt: serverTimestamp()
-            },
-            { merge: true }
-          );
-        } catch (err) {
-          console.warn('[Firebase Stats] Gagal increment totalViews di stats/total:', err);
+            });
+          } else {
+            tx.update(statsRef, {
+              domain: TARGET_WEB_DOMAIN,
+              totalViews: currentViews + 1,
+              updatedAt: serverTimestamp()
+            });
+          }
+
+          tx.set(visitorRef, {
+            visitorId,
+            domain: TARGET_WEB_DOMAIN,
+            createdAt: serverTimestamp()
+          });
+        });
+
+        if (countedNewVisitor) {
+          try {
+            await setDoc(
+              doc(db, 'stats', 'total'),
+              {
+                totalSuccess: increment(0),
+                totalFailed: increment(0),
+                totalViews: increment(1),
+                updatedAt: serverTimestamp()
+              },
+              { merge: true }
+            );
+          } catch (err) {
+            console.warn('[Firebase Stats] Gagal increment totalViews di stats/total:', err);
+          }
+        }
+      } catch (sdkErr) {
+        if (isFirestoreNetworkOrOfflineError(sdkErr)) {
+          await registerWebViewRest(visitorId);
+        } else {
+          throw sdkErr;
         }
       }
     } else {
@@ -776,18 +820,26 @@ export async function ensureStatsTotalDocument(seedViews?: number): Promise<void
     }
 
     if (db) {
-      const statsTotalRef = doc(db, 'stats', 'total');
-      await runTransaction(db, async (tx) => {
-        const snap = await tx.get(statsTotalRef);
-        if (!snap.exists()) {
-          tx.set(statsTotalRef, {
-            totalSuccess: 0,
-            totalFailed: 0,
-            totalViews: initialViews,
-            updatedAt: serverTimestamp()
-          });
+      try {
+        const statsTotalRef = doc(db, 'stats', 'total');
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(statsTotalRef);
+          if (!snap.exists()) {
+            tx.set(statsTotalRef, {
+              totalSuccess: 0,
+              totalFailed: 0,
+              totalViews: initialViews,
+              updatedAt: serverTimestamp()
+            });
+          }
+        });
+      } catch (sdkErr) {
+        if (isFirestoreNetworkOrOfflineError(sdkErr)) {
+          await ensureStatsTotalDocumentRest(initialViews);
+        } else {
+          throw sdkErr;
         }
-      });
+      }
     } else {
       await ensureStatsTotalDocumentRest(initialViews);
     }
@@ -815,8 +867,16 @@ export function subscribeStatsTotal(
 
   let disposed = false;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let sdkFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let unsubSdk: Unsubscribe | null = null;
   let initAttempted = false;
+
+  const stopRestPolling = () => {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
 
   const startRestPolling = () => {
     if (disposed || pollTimer) return;
@@ -850,11 +910,20 @@ export function subscribeStatsTotal(
   };
 
   if (db) {
+    sdkFallbackTimer = setTimeout(() => {
+      if (!disposed) startRestPolling();
+    }, 6000);
+
     const statsRef = doc(db, 'stats', 'total');
     unsubSdk = onSnapshot(
       statsRef,
       (snap) => {
         if (disposed) return;
+        if (sdkFallbackTimer) {
+          clearTimeout(sdkFallbackTimer);
+          sdkFallbackTimer = null;
+        }
+        stopRestPolling();
         if (snap.exists()) {
           const d = snap.data() || {};
           const record: StatsTotalRecord = {
@@ -881,6 +950,10 @@ export function subscribeStatsTotal(
         }
       },
       (err) => {
+        if (sdkFallbackTimer) {
+          clearTimeout(sdkFallbackTimer);
+          sdkFallbackTimer = null;
+        }
         console.warn('[Firebase Stats] SDK listener error:', buildFirestoreErrorInfo(err, OperationType.GET, 'stats/total'));
         startRestPolling();
       }
@@ -891,8 +964,9 @@ export function subscribeStatsTotal(
 
   return () => {
     disposed = true;
+    if (sdkFallbackTimer) clearTimeout(sdkFallbackTimer);
     if (unsubSdk) unsubSdk();
-    if (pollTimer) clearInterval(pollTimer);
+    stopRestPolling();
   };
 }
 
@@ -910,7 +984,15 @@ export function subscribeSiteViews(
 
   let disposed = false;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let sdkFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let unsubSdk: Unsubscribe | null = null;
+
+  const stopRestPolling = () => {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
 
   const startRestPolling = () => {
     if (disposed || pollTimer) return;
@@ -934,11 +1016,20 @@ export function subscribeSiteViews(
   };
 
   if (db) {
+    sdkFallbackTimer = setTimeout(() => {
+      if (!disposed) startRestPolling();
+    }, 6000);
+
     const statsRef = doc(db, 'site_stats', 'downloader_zero');
     unsubSdk = onSnapshot(
       statsRef,
       (snap) => {
         if (disposed) return;
+        if (sdkFallbackTimer) {
+          clearTimeout(sdkFallbackTimer);
+          sdkFallbackTimer = null;
+        }
+        stopRestPolling();
         if (snap.exists()) {
           const raw = snap.data()?.totalViews;
           const val = typeof raw === 'number' && !isNaN(raw) ? raw : 0;
@@ -950,6 +1041,10 @@ export function subscribeSiteViews(
         }
       },
       (err) => {
+        if (sdkFallbackTimer) {
+          clearTimeout(sdkFallbackTimer);
+          sdkFallbackTimer = null;
+        }
         console.warn('[Firebase Viewing] SDK listener fallback ke REST:', err);
         startRestPolling();
       }
@@ -960,8 +1055,9 @@ export function subscribeSiteViews(
 
   return () => {
     disposed = true;
+    if (sdkFallbackTimer) clearTimeout(sdkFallbackTimer);
     if (unsubSdk) unsubSdk();
-    if (pollTimer) clearInterval(pollTimer);
+    stopRestPolling();
   };
 }
 
@@ -993,32 +1089,48 @@ export async function logDownloadActivity(input: LogDownloadActivityInput): Prom
     const cleanTitle = String(input.title || '').trim().slice(0, 200);
 
     if (db) {
-      await addDoc(collection(db, 'download_activities'), {
-        platform: cleanPlatform,
-        url: cleanUrl,
-        resolution: cleanResolution,
-        status: cleanStatus,
-        mediaType: cleanMediaType,
-        title: cleanTitle,
-        visitorId,
-        timestamp: serverTimestamp(),
-        createdAt: serverTimestamp()
-      });
-
-      // Atomic increment(1) on stats/total — keeps totalViews untouched
       try {
-        await setDoc(
-          doc(db, 'stats', 'total'),
-          {
-            totalSuccess: increment(cleanStatus === 'berhasil' ? 1 : 0),
-            totalFailed: increment(cleanStatus === 'gagal' ? 1 : 0),
-            totalViews: increment(0),
-            updatedAt: serverTimestamp()
-          },
-          { merge: true }
-        );
-      } catch (statsErr) {
-        console.warn('[Firebase Stats] Gagal increment stats/total:', buildFirestoreErrorInfo(statsErr, OperationType.UPDATE, 'stats/total'));
+        await addDoc(collection(db, 'download_activities'), {
+          platform: cleanPlatform,
+          url: cleanUrl,
+          resolution: cleanResolution,
+          status: cleanStatus,
+          mediaType: cleanMediaType,
+          title: cleanTitle,
+          visitorId,
+          timestamp: serverTimestamp(),
+          createdAt: serverTimestamp()
+        });
+
+        // Atomic increment(1) on stats/total — keeps totalViews untouched
+        try {
+          await setDoc(
+            doc(db, 'stats', 'total'),
+            {
+              totalSuccess: increment(cleanStatus === 'berhasil' ? 1 : 0),
+              totalFailed: increment(cleanStatus === 'gagal' ? 1 : 0),
+              totalViews: increment(0),
+              updatedAt: serverTimestamp()
+            },
+            { merge: true }
+          );
+        } catch (statsErr) {
+          console.warn('[Firebase Stats] Gagal increment stats/total:', buildFirestoreErrorInfo(statsErr, OperationType.UPDATE, 'stats/total'));
+        }
+      } catch (sdkErr) {
+        if (isFirestoreNetworkOrOfflineError(sdkErr)) {
+          await logDownloadActivityRest({
+            platform: cleanPlatform,
+            url: cleanUrl,
+            resolution: cleanResolution,
+            status: cleanStatus,
+            mediaType: cleanMediaType,
+            title: cleanTitle,
+            visitorId
+          });
+        } else {
+          throw sdkErr;
+        }
       }
     } else {
       await logDownloadActivityRest({
@@ -1058,7 +1170,15 @@ export function subscribeDownloadActivities(
 
   let disposed = false;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let sdkFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let unsubSdk: Unsubscribe | null = null;
+
+  const stopRestPolling = () => {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
 
   const startRestPolling = () => {
     if (disposed || pollTimer) return;
@@ -1082,6 +1202,10 @@ export function subscribeDownloadActivities(
   };
 
   if (db) {
+    sdkFallbackTimer = setTimeout(() => {
+      if (!disposed) startRestPolling();
+    }, 6000);
+
     const q = query(
       collection(db, 'download_activities'),
       orderBy('timestamp', 'desc'),
@@ -1113,6 +1237,12 @@ export function subscribeDownloadActivities(
       q,
       async (snapshot) => {
         if (disposed) return;
+        if (sdkFallbackTimer) {
+          clearTimeout(sdkFallbackTimer);
+          sdkFallbackTimer = null;
+        }
+        stopRestPolling();
+
         let items = mapSnapshot(snapshot.docs);
 
         // Legacy fallback when no documents have the `timestamp` field yet
@@ -1136,6 +1266,10 @@ export function subscribeDownloadActivities(
         }
       },
       (err) => {
+        if (sdkFallbackTimer) {
+          clearTimeout(sdkFallbackTimer);
+          sdkFallbackTimer = null;
+        }
         console.warn('[Firebase Activity] SDK listener fallback ke REST:', buildFirestoreErrorInfo(err, OperationType.LIST, 'download_activities'));
         startRestPolling();
       }
@@ -1146,8 +1280,9 @@ export function subscribeDownloadActivities(
 
   return () => {
     disposed = true;
+    if (sdkFallbackTimer) clearTimeout(sdkFallbackTimer);
     if (unsubSdk) unsubSdk();
-    if (pollTimer) clearInterval(pollTimer);
+    stopRestPolling();
   };
 }
 
@@ -1161,14 +1296,7 @@ export async function deleteDownloadActivity(activityId: string): Promise<void> 
     throw new Error('ID log aktivitas tidak valid.');
   }
 
-  const docPath = `download_activities/${activityId}`;
-  if (db) {
-    try {
-      await deleteDoc(doc(db, 'download_activities', activityId));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, docPath);
-    }
-  } else {
+  const deleteSingleRest = async () => {
     const headers = await getRestAuthHeaders();
     const res = await fetch(`${FIRESTORE_REST_BASE}/download_activities/${encodeURIComponent(activityId)}`, {
       method: 'DELETE',
@@ -1178,6 +1306,21 @@ export async function deleteDownloadActivity(activityId: string): Promise<void> 
       const msg = await res.text().catch(() => '');
       throw new Error(msg ? `Gagal menghapus log (HTTP ${res.status}): ${msg.slice(0, 140)}` : `Gagal menghapus log (HTTP ${res.status})`);
     }
+  };
+
+  const docPath = `download_activities/${activityId}`;
+  if (db) {
+    try {
+      await deleteDoc(doc(db, 'download_activities', activityId));
+    } catch (err) {
+      if (isFirestoreNetworkOrOfflineError(err)) {
+        await deleteSingleRest();
+      } else {
+        handleFirestoreError(err, OperationType.DELETE, docPath);
+      }
+    }
+  } else {
+    await deleteSingleRest();
   }
 
   if (cachedDownloadActivities) {
@@ -1194,25 +1337,7 @@ export async function deleteAllDownloadActivities(): Promise<number> {
 
   let totalDeleted = 0;
 
-  if (db) {
-    try {
-      while (true) {
-        const snap = await getDocs(query(collection(db, 'download_activities'), limit(200)));
-        if (snap.empty) break;
-
-        const batch = writeBatch(db);
-        for (const docSnap of snap.docs) {
-          batch.delete(docSnap.ref);
-        }
-        await batch.commit();
-        totalDeleted += snap.size;
-
-        if (snap.size < 200) break;
-      }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, 'download_activities');
-    }
-  } else {
+  const deleteAllRest = async () => {
     const headers = await getRestAuthHeaders({ 'Content-Type': 'application/json' });
     while (true) {
       const listRes = await fetch(
@@ -1247,6 +1372,32 @@ export async function deleteAllDownloadActivities(): Promise<number> {
       totalDeleted += writes.length;
       if (!listJson?.nextPageToken || docs.length < 200) break;
     }
+  };
+
+  if (db) {
+    try {
+      while (true) {
+        const snap = await getDocs(query(collection(db, 'download_activities'), limit(200)));
+        if (snap.empty) break;
+
+        const batch = writeBatch(db);
+        for (const docSnap of snap.docs) {
+          batch.delete(docSnap.ref);
+        }
+        await batch.commit();
+        totalDeleted += snap.size;
+
+        if (snap.size < 200) break;
+      }
+    } catch (err) {
+      if (isFirestoreNetworkOrOfflineError(err)) {
+        await deleteAllRest();
+      } else {
+        handleFirestoreError(err, OperationType.DELETE, 'download_activities');
+      }
+    }
+  } else {
+    await deleteAllRest();
   }
 
   cachedDownloadActivities = [];
