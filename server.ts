@@ -19,6 +19,7 @@ import { getTikTokCdnCookieForUrl } from './src/services/server2/tiktok-s2.ts';
 import { detectSongFromAudioContent, getCachedSongResult, setCachedSongResult } from './src/services/songEngine.ts';
 import { buildMetadataSongHint } from './src/services/songHints.ts';
 import type { PlatformType, SongInfo } from './src/types/index.ts';
+import { inspectMp4HeaderBytes, inspectTailMoovBytes } from './src/utils/mp4Compat.ts';
 import {
   isSafePublicUrl,
   createRateLimiter,
@@ -2799,7 +2800,12 @@ async function startServer() {
               }
 
               let resultBuf = await muxVideoAndAudioToMp4(vidBuf, audBuf);
-              if (!isInline && (targetShortSide || resultBuf.length <= MAX_VIDEO_NORMALIZE_BYTES)) {
+              const muxCheck = inspectMp4HeaderBytes(resultBuf);
+              const needsMuxPostProcess =
+                !isInline &&
+                (!muxCheck.isWhatsAppSafeCodec || targetShortSide !== null) &&
+                resultBuf.length <= MAX_VIDEO_NORMALIZE_BYTES;
+              if (needsMuxPostProcess) {
                 if (targetShortSide && resultBuf.length > MAX_VIDEO_NORMALIZE_BYTES) {
                   throw Object.assign(new Error('Ukuran video gabungan melebihi batas konversi resolusi server. Silakan pilih opsi "Original".'), { statusCode: 413 });
                 }
@@ -3020,12 +3026,13 @@ async function startServer() {
 
         const isKnownSlowHost = /tikcdn\.io/i.test(candidateTarget);
         const hasSourceFallback = Boolean(sourceUrl && /^https?:\/\//i.test(sourceUrl));
+        const maxConfigsToTry = hasSourceFallback ? Math.min(3, orderedConfigs.length) : orderedConfigs.length;
 
-        for (let attemptIdx = 0; attemptIdx < orderedConfigs.length; attemptIdx++) {
+        for (let attemptIdx = 0; attemptIdx < maxConfigsToTry; attemptIdx++) {
           const cfg = orderedConfigs[attemptIdx];
           if (clientAborted) return null;
           try {
-            const timeoutMs = isKnownSlowHost ? 4000 : (attemptIdx === 0 ? 8000 : 5500);
+            const timeoutMs = isKnownSlowHost ? 3200 : (attemptIdx === 0 ? 6000 : 4000);
             const okRes = await attemptSingleFetch(cfg, true, timeoutMs);
             consecutiveNetworkErrors = 0;
             if (okRes) return okRes;
@@ -3040,8 +3047,8 @@ async function startServer() {
               if (noRangeRes) return noRangeRes;
             }
 
-            if ((lastStatus === 429 || lastStatus >= 500) && attemptIdx < orderedConfigs.length - 1) {
-              await new Promise((r) => setTimeout(r, 220));
+            if ((lastStatus === 429 || lastStatus >= 500) && attemptIdx < maxConfigsToTry - 1) {
+              await new Promise((r) => setTimeout(r, 150));
             }
           } catch (e: any) {
             if (clientAborted) return null;
@@ -3056,13 +3063,13 @@ async function startServer() {
               e?.name === 'AbortError';
             if (
               isDnsOrConnectDead ||
-              (isTimeoutOrNetErr && attemptIdx === 0 && hasSourceFallback) ||
+              (isTimeoutOrNetErr && hasSourceFallback) ||
               consecutiveNetworkErrors >= 2
             ) {
               break;
             }
-            if (attemptIdx < orderedConfigs.length - 1) {
-              await new Promise((r) => setTimeout(r, 200));
+            if (attemptIdx < maxConfigsToTry - 1) {
+              await new Promise((r) => setTimeout(r, 150));
             }
           }
         }
@@ -3483,12 +3490,6 @@ async function startServer() {
         return;
       }
 
-      const rawUpstreamLen = response.headers.get('content-length');
-      const contentEncoding = response.headers.get('content-encoding');
-      const upstreamLenNum = rawUpstreamLen && !contentEncoding && !isNaN(Number(rawUpstreamLen)) ? Number(rawUpstreamLen) : 0;
-
-      // Enforce WhatsApp Status / Android universal H.264 avc1 + AAC + faststart MP4 compatibility on ALL MP4 downloads
-      // (both explicit target resolution and "Original", skipping inline browser streaming and oversized files)
       const isNonVideoExtension = /\.(jpg|jpeg|png|webp|zip|gif|mp3|m4a)$/i.test(sanitizedFilename);
       const isMp4DownloadTarget =
         !wantsMp3Output &&
@@ -3496,9 +3497,137 @@ async function startServer() {
         !isInline &&
         !rawContentType.startsWith('image/') &&
         (sanitizedFilename.toLowerCase().endsWith('.mp4') || rawContentType.includes('video/mp4'));
+
+      const isVercelRuntime = process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
+
+      const inspectStreamMp4Codec = async (
+        streamUrl: string,
+        streamRes: globalThis.Response,
+        streamReader: ReadableStreamDefaultReader<Uint8Array>,
+        initialChunk: Uint8Array
+      ): Promise<{
+        headChunks: Uint8Array[];
+        isUnsafeCodec: boolean;
+        needsAudioRepair: boolean;
+      }> => {
+        const headChunks: Uint8Array[] = [initialChunk];
+        let headBytes = initialChunk.byteLength;
+        let combined = Buffer.from(initialChunk);
+        let info = inspectMp4HeaderBytes(combined);
+
+        // If `moov` started in the first chunk but didn't finish yet, buffer just enough (<= 256KB) to read `stsd`
+        while (info.isMp4 && info.hasMoovHeader && !info.hasMoovComplete && headBytes < 256 * 1024 && !clientAborted) {
+          const nextRead = await streamReader.read();
+          if (nextRead.done || !nextRead.value || nextRead.value.byteLength === 0) break;
+          headChunks.push(nextRead.value);
+          headBytes += nextRead.value.byteLength;
+          combined = Buffer.concat(headChunks);
+          info = inspectMp4HeaderBytes(combined);
+          if (info.videoCodec !== 'none' && info.videoCodec !== 'unknown') break;
+        }
+
+        let vCodec = info.videoCodec;
+        let aCodec = info.audioCodec;
+        let fragmented = info.isFragmented;
+
+        // If `mdat` appeared before `moov`, probe trailing 128KB via single Range request (< 150ms) to check real codec
+        const clHdr = streamRes.headers.get('content-length');
+        const ceHdr = streamRes.headers.get('content-encoding');
+        const totalLen = clHdr && !ceHdr && !isNaN(Number(clHdr)) ? Number(clHdr) : 0;
+        if (info.isMp4 && info.hasMdat && !info.hasMoovHeader && totalLen > headBytes + 16384 && !clientAborted) {
+          try {
+            const tailStart = Math.max(0, totalLen - 131072);
+            const cfg = getOrderedFetchConfigs(streamUrl, platform)[0];
+            const tailRes = await fetchWithHeaderTimeout(
+              streamUrl,
+              { ...(cfg?.headers || {}), Range: `bytes=${tailStart}-${totalLen - 1}` },
+              2200,
+              'GET',
+              streamAbortController.signal
+            );
+            if (tailRes.ok) {
+              const tailBuf = new Uint8Array(await tailRes.arrayBuffer());
+              const tailInfo = inspectTailMoovBytes(tailBuf);
+              if (tailInfo.foundMoov) {
+                fragmented = fragmented || tailInfo.isFragmented;
+                if (tailInfo.videoCodec !== 'none' && tailInfo.videoCodec !== 'unknown') vCodec = tailInfo.videoCodec;
+                if (tailInfo.audioCodec !== 'none') aCodec = tailInfo.audioCodec;
+              }
+            } else {
+              try { await tailRes.body?.cancel(); } catch {}
+            }
+          } catch {}
+        }
+
+        const isUnsafeCodec =
+          fragmented || vCodec === 'hevc' || vCodec === 'av1' || vCodec === 'vp9';
+        const needsAudioRepair = aCodec === 'other';
+        return { headChunks, isUnsafeCodec, needsAudioRepair };
+      };
+
+      let headChunksToWrite: Uint8Array[] = [firstChunk];
+      let unsafeCodecDetected = false;
+      let nonAacAudioDetected = false;
+
+      if (isMp4DownloadTarget && !rangeHeader) {
+        const primaryCheck = await inspectStreamMp4Codec(targetUrl, response, reader, firstChunk);
+        headChunksToWrite = primaryCheck.headChunks;
+        unsafeCodecDetected = primaryCheck.isUnsafeCodec;
+        nonAacAudioDetected = primaryCheck.needsAudioRepair;
+
+        // If source MP4 uses ByteVC1/HEVC/AV1 or fragmented layout, swap immediately to a clean H.264 candidate
+        if (unsafeCodecDetected && !clientAborted && sourceUrl && /^https?:\/\//i.test(sourceUrl)) {
+          const candidates = await getNextCandidates(targetUrl);
+          for (const cand of candidates.slice(0, 4)) {
+            if (clientAborted) break;
+            recordAttempted(cand.url);
+            const candRes = await tryFetchUpstream(cand.url);
+            if (!candRes || !candRes.ok || !candRes.body) continue;
+            const candReader = candRes.body.getReader();
+            try {
+              const candFirst = await candReader.read();
+              if (
+                candFirst.done ||
+                !candFirst.value ||
+                candFirst.value.byteLength === 0 ||
+                isInvalidMediaPayload(candFirst.value, candRes.headers.get('content-type') || '')
+              ) {
+                try { await candReader.cancel(); } catch {}
+                continue;
+              }
+              const candCheck = await inspectStreamMp4Codec(cand.url, candRes, candReader, candFirst.value);
+              if (!candCheck.isUnsafeCodec) {
+                try { await reader.cancel(); } catch {}
+                targetUrl = cand.url;
+                response = candRes;
+                reader = candReader;
+                activeReader = candReader;
+                headChunksToWrite = candCheck.headChunks;
+                unsafeCodecDetected = false;
+                nonAacAudioDetected = candCheck.needsAudioRepair;
+                break;
+              }
+              try { await candReader.cancel(); } catch {}
+            } catch {
+              try { await candReader.cancel(); } catch {}
+            }
+          }
+        }
+      }
+
+      const activeContentType = response.headers.get('content-type') || rawContentType;
+      const rawUpstreamLen = response.headers.get('content-length');
+      const contentEncoding = response.headers.get('content-encoding');
+      const upstreamLenNum = rawUpstreamLen && !contentEncoding && !isNaN(Number(rawUpstreamLen)) ? Number(rawUpstreamLen) : 0;
+
+      // Never block/re-encode clean Original or H.264 MP4s: stream straight through for <1s TTFB.
+      // Only normalize when an explicit target resolution was requested OR an unsafe codec/non-AAC stream has no clean candidate.
+      const vercelTinyTranscodeLimit = 3.5 * 1024 * 1024;
       const canNormalizeMp4 =
         isMp4DownloadTarget &&
-        (targetShortSide !== null || !upstreamLenNum || upstreamLenNum <= MAX_VIDEO_NORMALIZE_BYTES);
+        (isVercelRuntime
+          ? (unsafeCodecDetected || nonAacAudioDetected) && upstreamLenNum > 0 && upstreamLenNum <= vercelTinyTranscodeLimit
+          : (unsafeCodecDetected || nonAacAudioDetected || (targetShortSide !== null && (!upstreamLenNum || upstreamLenNum <= MAX_VIDEO_NORMALIZE_BYTES))));
 
       if (canNormalizeMp4) {
         if (upstreamLenNum > MAX_VIDEO_NORMALIZE_BYTES) {
@@ -3514,8 +3643,13 @@ async function startServer() {
         let normalizedBuffer: Buffer | null = videoNormalizeCache.get(effNormKey)?.buffer || null;
 
         if (!normalizedBuffer) {
-          let totalReadBytes = firstChunk.length;
-          const chunks: Buffer[] = [Buffer.from(firstChunk)];
+          let totalReadBytes = 0;
+          const chunks: Buffer[] = [];
+          for (const hc of headChunksToWrite) {
+            const b = Buffer.from(hc);
+            chunks.push(b);
+            totalReadBytes += b.length;
+          }
           let exceededLimit = totalReadBytes > MAX_VIDEO_NORMALIZE_BYTES;
 
           while (!exceededLimit) {
@@ -3578,16 +3712,16 @@ async function startServer() {
 
       // Determine proper MIME type instead of generic octet-stream (prefer upstream image/* when filename had default .mp4)
       let mimeType = 'application/octet-stream';
-      const hasExplicitImageType = req.query.type === 'photos' || rawContentType.startsWith('image/');
-      if (rawContentType.startsWith('image/') && !/\.(jpg|jpeg|png|webp|gif)$/i.test(sanitizedFilename)) {
-        mimeType = rawContentType.split(';')[0].trim();
+      const hasExplicitImageType = req.query.type === 'photos' || activeContentType.startsWith('image/');
+      if (activeContentType.startsWith('image/') && !/\.(jpg|jpeg|png|webp|gif)$/i.test(sanitizedFilename)) {
+        mimeType = activeContentType.split(';')[0].trim();
       } else if (sanitizedFilename.endsWith('.jpg') || sanitizedFilename.endsWith('.jpeg')) mimeType = 'image/jpeg';
       else if (sanitizedFilename.endsWith('.png')) mimeType = 'image/png';
       else if (sanitizedFilename.endsWith('.webp')) mimeType = 'image/webp';
       else if (sanitizedFilename.endsWith('.mp3')) mimeType = 'audio/mpeg';
       else if (sanitizedFilename.endsWith('.zip')) mimeType = 'application/zip';
       else if (sanitizedFilename.endsWith('.mp4') && !hasExplicitImageType) mimeType = 'video/mp4';
-      else if (rawContentType && !rawContentType.includes('text/')) mimeType = rawContentType.split(';')[0].trim();
+      else if (activeContentType && !activeContentType.includes('text/')) mimeType = activeContentType.split(';')[0].trim();
 
       // Support Range byte-skipping if upstream ignored Range (returned 200) on a non-zero seek request
       let skipBytesRemaining = 0;
@@ -3679,7 +3813,13 @@ async function startServer() {
         return limitOutputBytes === null || limitOutputBytes > 0;
       };
 
-      let keepReading = await writeStreamSlice(firstChunk);
+      let keepReading = true;
+      for (const hc of headChunksToWrite) {
+        if (!(await writeStreamSlice(hc))) {
+          keepReading = false;
+          break;
+        }
+      }
       if (keepReading && !clientAborted) {
         while (true) {
           const { done, value } = await reader.read();

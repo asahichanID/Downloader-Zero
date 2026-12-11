@@ -63,6 +63,7 @@ import {
   showNotificationEnabledWelcome,
   resetProgressNotificationThrottle
 } from './services/notifications.ts';
+import { ensureFaststartMp4Blob } from './utils/mp4Compat.ts';
 import type {
   PlatformType,
   MediaType,
@@ -1108,9 +1109,31 @@ export default function App() {
     const onProgress = options?.onProgress;
     const onStatusText = options?.onStatusText;
     const mimeType = getMimeTypeForExtension(expectedExt);
+    const normalizedExt = expectedExt.toLowerCase().replace(/^\./, '');
 
     const attemptDownload = async (attemptHref: string): Promise<Blob> => {
-      const res = await fetch(attemptHref, { credentials: 'same-origin' });
+      const headerAbort = new AbortController();
+      let didTimeoutHeader = false;
+      const headerTimer = window.setTimeout(() => {
+        didTimeoutHeader = true;
+        headerAbort.abort();
+      }, 22000);
+
+      let res: Response;
+      try {
+        res = await fetch(attemptHref, { credentials: 'same-origin', signal: headerAbort.signal });
+      } catch (fetchErr: any) {
+        window.clearTimeout(headerTimer);
+        if (didTimeoutHeader) {
+          throw Object.assign(
+            new Error('Server sumber lambat merespon. Mencoba jalur alternatif...'),
+            { httpStatus: 504, isClientHeaderTimeout: true }
+          );
+        }
+        throw fetchErr;
+      }
+      window.clearTimeout(headerTimer);
+
       const rawCt = (res.headers.get('content-type') || '').toLowerCase();
 
       if (!res.ok) {
@@ -1146,7 +1169,8 @@ export default function App() {
         }
         const errSig = isChunkHtmlOrJsonError(fallbackBuf);
         if (errSig) throw Object.assign(new Error(errSig), { retryable: true });
-        return new Blob([fallbackBuf], { type: mimeType });
+        const rawBlob = new Blob([fallbackBuf], { type: mimeType });
+        return normalizedExt === 'mp4' ? await ensureFaststartMp4Blob(rawBlob) : rawBlob;
       }
 
       const chunks: BlobPart[] = [];
@@ -1193,10 +1217,11 @@ export default function App() {
         throw Object.assign(new Error('Berkas media dari server kosong atau tidak lengkap.'), { retryable: true });
       }
 
-      return new Blob(chunks, { type: mimeType });
+      const rawBlob = new Blob(chunks, { type: mimeType });
+      return normalizedExt === 'mp4' ? await ensureFaststartMp4Blob(rawBlob) : rawBlob;
     };
 
-    const maxAttempts = 3;
+    const maxAttempts = 2;
     let lastError: any = null;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
@@ -1211,12 +1236,13 @@ export default function App() {
       } catch (err: any) {
         lastError = err;
         const status = Number(err?.httpStatus || 0);
-        const isClientPermanentError = status === 400 || status === 401 || status === 404 || status === 413 || status === 422;
+        const isServer504Timeout = status === 504 && !err?.isClientHeaderTimeout;
+        const isClientPermanentError = status === 400 || status === 401 || status === 404 || status === 413 || status === 422 || isServer504Timeout;
         if (attempt < maxAttempts - 1 && !isClientPermanentError) {
           if (onStatusText) {
-            onStatusText(attempt === 0 ? 'Menghubungkan ulang ke server...' : 'Mencoba server cadangan...');
+            onStatusText('Mencoba jalur server cadangan...');
           }
-          await new Promise((r) => setTimeout(r, attempt === 0 ? 600 : 1400));
+          await new Promise((r) => setTimeout(r, 400));
           continue;
         }
         throw err;
