@@ -8,6 +8,8 @@ export type UiMode = 'new' | 'old';
 
 export type ClipboardPermissionStatus = 'granted' | 'prompt' | 'denied' | 'unsupported';
 
+export type NotificationPermissionStatus = 'granted' | 'default' | 'denied' | 'unsupported';
+
 
 export interface AudioTrack {
   id: string;

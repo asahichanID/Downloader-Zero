@@ -17,9 +17,10 @@ import {
   Menu,
   Zap,
   Layout,
-  ClipboardCheck
+  ClipboardCheck,
+  Bell
 } from 'lucide-react';
-import type { ServerMode, UiMode, ClipboardPermissionStatus } from '../types/index.ts';
+import type { ServerMode, UiMode, ClipboardPermissionStatus, NotificationPermissionStatus } from '../types/index.ts';
 import type { BannerOptionId } from '../services/bannerStorage.ts';
 
 const ADMIN_ENTER_CODE = 'AA56026';
@@ -49,6 +50,11 @@ interface SettingsFullViewProps {
   onToggleAutoClipboard?: () => void;
   clipboardPermission?: ClipboardPermissionStatus;
   onRequestClipboardPermission?: () => void;
+  autoNotification?: boolean;
+  onToggleAutoNotification?: () => void;
+  notificationPermission?: NotificationPermissionStatus;
+  onRequestNotificationPermission?: () => void;
+  onTestNotification?: () => void;
   uiMode?: UiMode;
   onChangeUiMode?: (mode: UiMode) => void;
 }
@@ -77,6 +83,11 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
   onToggleAutoClipboard,
   clipboardPermission = 'prompt',
   onRequestClipboardPermission,
+  autoNotification = true,
+  onToggleAutoNotification,
+  notificationPermission = 'default',
+  onRequestNotificationPermission,
+  onTestNotification,
   uiMode = 'new',
   onChangeUiMode
 }) => {
@@ -753,6 +764,140 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
               className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-100 hover:bg-amber-200 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-200 shrink-0 cursor-pointer"
             >
               Cek Izin
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 3c. Izinkan Notifikasi Real-time */}
+      <div className="dz-card rounded-2xl p-4 space-y-3">
+        <div
+          onClick={() => onToggleAutoNotification?.()}
+          className="flex items-center justify-between gap-3 cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
+              autoNotification && notificationPermission === 'granted'
+                ? 'bg-emerald-100 dark:bg-emerald-500/20 border-emerald-300 dark:border-emerald-400/40 text-emerald-600 dark:text-emerald-400'
+                : isNew
+                  ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400'
+                  : 'bg-sky-100 dark:bg-cyan-500/15 border-sky-200 dark:border-cyan-400/30 text-sky-600 dark:text-cyan-400'
+            }`}>
+              <Bell className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <h3 className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                  Izinkan Notifikasi
+                </h3>
+                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                  !autoNotification
+                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                    : notificationPermission === 'granted'
+                      ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                      : notificationPermission === 'denied'
+                        ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                        : notificationPermission === 'unsupported'
+                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                          : 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
+                }`}>
+                  {!autoNotification
+                    ? 'Nonaktif'
+                    : notificationPermission === 'granted'
+                      ? 'Aktif · Diizinkan'
+                      : notificationPermission === 'denied'
+                        ? 'Diblokir Chrome'
+                        : notificationPermission === 'unsupported'
+                          ? 'Tidak Didukung'
+                          : 'Perlu Izin Chrome'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                Tampilkan progres &amp; kabar unduhan selesai secara real-time saat web ditinggal
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoNotification}
+            aria-label="Aktifkan Notifikasi Real-time"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleAutoNotification?.();
+            }}
+            className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors duration-200 cursor-pointer focus:outline-none ${
+              autoNotification
+                ? 'bg-emerald-600 border-emerald-600'
+                : isNew
+                  ? 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
+                  : 'bg-slate-200 dark:bg-[#0c1e44] border-slate-300 dark:border-blue-500/30'
+            }`}
+          >
+            <span
+              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                autoNotification ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+
+        {autoNotification && notificationPermission === 'default' && (
+          <div className={`pt-2.5 border-t flex items-center justify-between gap-2.5 ${
+            isNew ? 'border-slate-200 dark:border-slate-700/80' : 'border-slate-200 dark:border-blue-500/20'
+          }`}>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+              Jika Chrome belum memunculkan permintaan izin, ketuk tombol di kanan untuk mengizinkan notifikasi.
+            </p>
+            <button
+              type="button"
+              onClick={() => onRequestNotificationPermission?.()}
+              className={`px-3 py-1.5 rounded-lg text-[11px] font-bold text-white shrink-0 cursor-pointer active:scale-95 transition-transform ${
+                isNew
+                  ? 'bg-blue-600 hover:bg-blue-700'
+                  : 'bg-sky-600 hover:bg-sky-500 dark:bg-blue-600 dark:hover:bg-blue-500'
+              }`}
+            >
+              Izinkan Chrome
+            </button>
+          </div>
+        )}
+
+        {autoNotification && notificationPermission === 'denied' && (
+          <div className={`pt-2.5 border-t flex items-center justify-between gap-2.5 ${
+            isNew ? 'border-slate-200 dark:border-slate-700/80' : 'border-slate-200 dark:border-blue-500/20'
+          }`}>
+            <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
+              Notifikasi sedang diblokir Chrome sehingga tidak bisa meminta otomatis. Ketuk ikon pengaturan situs / gembok di bilah alamat Chrome → Izin → Notifikasi → Izinkan.
+            </p>
+            <button
+              type="button"
+              onClick={() => onRequestNotificationPermission?.()}
+              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-100 hover:bg-amber-200 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-200 shrink-0 cursor-pointer"
+            >
+              Cek Izin
+            </button>
+          </div>
+        )}
+
+        {autoNotification && notificationPermission === 'granted' && onTestNotification && (
+          <div className={`pt-2.5 border-t flex items-center justify-between gap-2.5 ${
+            isNew ? 'border-slate-200 dark:border-slate-700/80' : 'border-slate-200 dark:border-blue-500/20'
+          }`}>
+            <p className="text-[11px] text-emerald-700 dark:text-emerald-300 leading-snug">
+              Notifikasi real-time aktif. Anda bisa meninggalkan halaman saat unduhan berjalan.
+            </p>
+            <button
+              type="button"
+              onClick={() => onTestNotification()}
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold shrink-0 cursor-pointer transition-colors ${
+                isNew
+                  ? 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+                  : 'bg-sky-100 hover:bg-sky-200 dark:bg-blue-900/40 dark:hover:bg-blue-800/60 text-sky-700 dark:text-cyan-300'
+              }`}
+            >
+              Tes
             </button>
           </div>
         )}

@@ -728,19 +728,24 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
 
           <div className="space-y-1.5">
             <p className={`text-xs font-semibold ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`}>
-              {isNew ? `Menyiapkan Hasil Chrome · ${platformLabel}` : `Sedang Mengunduh · ${platformLabel}`}
+              Sedang Mengunduh · {platformLabel}
             </p>
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white line-clamp-2 text-balance">
               {displayTitle || 'Media'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {statusText || (isNew ? 'Menyiapkan tautan agar langsung ditangani Chrome...' : 'Mengunduh berkas ke penyimpanan perangkat...')}
+              {statusText || 'Mengunduh berkas ke penyimpanan perangkat...'}
             </p>
+            {isNew && (
+              <p className="text-[11px] font-medium text-blue-600/90 dark:text-blue-300/90">
+                Aman ditinggal ke aplikasi lain — notifikasi akan muncul saat selesai
+              </p>
+            )}
           </div>
 
           <div className="w-full space-y-2 pt-1">
             <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
-              <span>{isNew ? 'Menyiapkan Tautan' : 'Mengunduh Berkas'}</span>
+              <span>Mengunduh Berkas</span>
               <span className={`font-mono tabular-nums ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`}>{progress}%</span>
             </div>
             <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-800/90 overflow-hidden">
@@ -773,34 +778,17 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 line-clamp-2">
               {displayTitle || 'Berkas berhasil disimpan ke perangkat Anda.'}
             </p>
-            {isNew && chromeDownloadHref && (
-              <p className="text-xs text-slate-500 dark:text-slate-400 pt-0.5">
-                Unduhan ditangani oleh Chrome sehingga Anda bisa langsung mengunduh media lain.
-              </p>
-            )}
           </div>
 
-          {isNew && (
+          {isNew && onFinishNow && (
             <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-              {onFinishNow && (
-                <button
-                  type="button"
-                  onClick={onFinishNow}
-                  className="min-h-[44px] px-5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold cursor-pointer transition-colors"
-                >
-                  Unduh Media Lain
-                </button>
-              )}
-              {chromeDownloadHref && (
-                <a
-                  href={chromeDownloadHref}
-                  download={chromeDownloadFilename || true}
-                  className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#1f2937] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Unduh Manual</span>
-                </a>
-              )}
+              <button
+                type="button"
+                onClick={onFinishNow}
+                className="min-h-[44px] px-5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold cursor-pointer transition-colors"
+              >
+                Unduh Media Lain
+              </button>
             </div>
           )}
 
@@ -1655,11 +1643,11 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                   </span>
                 </span>
                 <span className="text-xs font-semibold text-blue-100 whitespace-nowrap shrink-0">
-                  via Chrome
+                  MP4 / File
                 </span>
               </button>
               <p className="text-center text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                {qualitySummary} · Diunduh langsung oleh Chrome
+                {qualitySummary} · Unduhan web terverifikasi &amp; aman ditinggal
               </p>
             </div>
           ) : effectiveMediaType === 'photos' && activePhotos.length > 1 ? (
@@ -1684,7 +1672,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                         Foto #{photoIndex + 1} (Ultra HD)
                       </span>
                       <span className="text-xs text-slate-500 dark:text-slate-400 block">
-                        Simpan foto ini saja · Unduhan via Chrome
+                        Simpan foto ini saja ke perangkat
                       </span>
                     </div>
                     <span className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap shrink-0">
@@ -1975,7 +1963,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                       Pilih Resolusi &amp; Format Unduhan
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Ketuk pilihan di bawah untuk langsung mengunduh via Chrome
+                      Ketuk pilihan di bawah untuk mengunduh langsung dengan aman
                     </p>
                   </div>
                 </div>
