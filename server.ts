@@ -150,6 +150,7 @@ async function startServer() {
     if (candidateUrl.includes('tiktok.com')) return 'https://www.tiktok.com/';
     if (platformHint === 'instagram' || candidateUrl.includes('instagram') || candidateUrl.includes('cdninstagram')) return 'https://www.instagram.com/';
     if (platformHint === 'facebook' || candidateUrl.includes('facebook') || candidateUrl.includes('fbcdn')) return 'https://www.facebook.com/';
+    if (candidateUrl.includes('yt-dl.click') || candidateUrl.includes('mp3youtube.cc')) return 'https://iframe.y2meta-uk.com/';
     if (candidateUrl.includes('savetube')) return 'https://save-tube.com/';
     if (candidateUrl.includes('minecnv.com') || candidateUrl.includes('cnvmp3.com')) return 'https://cnvmp3.com/';
     if (
@@ -205,7 +206,7 @@ async function startServer() {
 
     const preferRefererFirst = Boolean(
       ref &&
-      /(minecnv|cnvmp3|savetube|tikwm|tikcdn|ssstik|snapcdn|tokcdn|\/aweme\/v1\/play|terabox|1024tera)/i.test(candidateUrl)
+      /(yt-dl\.click|mp3youtube|minecnv|cnvmp3|savetube|tikwm|tikcdn|ssstik|snapcdn|tokcdn|\/aweme\/v1\/play|terabox|1024tera)/i.test(candidateUrl)
     );
 
     const cleanConfig = {
@@ -1308,7 +1309,7 @@ async function startServer() {
   function normalizeLoaderFormat(raw: string | undefined): string {
     if (!raw) return '1080';
     const f = String(raw).toLowerCase().trim();
-    if (f === 'original' || f.includes('original')) return '2160';
+    if (f === 'original' || f.includes('original')) return 'original';
     if (f === '2k' || f === '1440' || f === '1440p' || f.includes('1440') || f.includes('2k') || f.includes('qhd')) return '1440';
     if (f === '4k' || f === '2160' || f === '2160p' || f.includes('2160') || f.includes('4k')) return '2160';
     if (f === '1080' || f === '1080p' || f.includes('1080')) return '1080';
@@ -1692,7 +1693,7 @@ async function startServer() {
         throw new Error(lastMsg ? `Server 1 tidak menghasilkan unduhan (${lastMsg}).` : 'Server 1 tidak menghasilkan unduhan.');
       };
 
-      // Server 2 handler (SaveTube VIP Multi-CDN YouTube Engine)
+      // Server 2 handler (Keyless Multi-Engine 4K/2K/1080p/MP3 YouTube Engine)
       const tryServer2 = async () => {
         const resolved = await resolveYouTubeServer2(
           url,
@@ -1704,10 +1705,18 @@ async function startServer() {
           success: true,
           id: null,
           downloadUrl: resolved.downloadUrl,
+          ...(resolved.extension ? { extension: resolved.extension } : {}),
           format: normalizedFormat,
           text: `Siap diunduh (${resolved.quality || normalizedFormat} via Server 2)!`
         };
       };
+
+      const allowsS1ResolutionFallback =
+        normalizedFormat === '720' ||
+        normalizedFormat === '480' ||
+        normalizedFormat === '360' ||
+        normalizedFormat === 'mp3' ||
+        normalizedFormat === 'original';
 
       if (serverMode === 'server1') {
         try {
@@ -1727,28 +1736,24 @@ async function startServer() {
           res.json(await tryServer2());
           return;
         } catch (err2) {
-          console.warn('[server] YouTube Server 2 unavailable, failing over flexibly to Server 1:', err2);
-          try {
-            res.json(await tryServer1());
-            return;
-          } catch (err1) {
-            console.warn('[server] YouTube Server 1 failover failed:', err1);
+          if (allowsS1ResolutionFallback) {
+            console.warn('[server] YouTube Server 2 unavailable, failing over flexibly to Server 1:', err2);
+            try {
+              res.json(await tryServer1());
+              return;
+            } catch (err1) {
+              console.warn('[server] YouTube Server 1 failover failed:', err1);
+            }
           }
         }
       } else {
-        // Auto Mode:
-        // Prioritize Server 2 for high-res, Server 2 formats, OR when Server 1 default key is already known exhausted
-        const isHighRes =
-          normalizedFormat === '2160' ||
-          normalizedFormat === '1440' ||
-          normalizedFormat === '1080' ||
-          String(formatId || '').startsWith('yt-s2-') ||
-          isNeoxrKeyKnownLimited(apiKey);
-        if (isHighRes) {
-          try {
-            res.json(await tryServer2());
-            return;
-          } catch (err2) {
+        // Auto Mode: Prioritize Server 2 for ALL resolutions (authentic 4K/2K/1080p/720p/480p/360p/MP3);
+        // fail over to Server 1 ONLY when requested resolution <= 720p, MP3, or Original (never silently downgrade 4K/2K/1080p to 720p!)
+        try {
+          res.json(await tryServer2());
+          return;
+        } catch (err2) {
+          if (allowsS1ResolutionFallback && !isNeoxrKeyKnownLimited(apiKey)) {
             console.warn('[server] Server 2 start-job failed, falling back to Server 1:', err2);
             try {
               res.json(await tryServer1());
@@ -1756,19 +1761,8 @@ async function startServer() {
             } catch (err1) {
               console.warn('[server] Server 1 start-job also failed:', err1);
             }
-          }
-        } else {
-          try {
-            res.json(await tryServer1());
-            return;
-          } catch (err1) {
-            console.warn('[server] Server 1 start-job failed, falling back to Server 2:', err1);
-            try {
-              res.json(await tryServer2());
-              return;
-            } catch (err2) {
-              console.warn('[server] Server 2 start-job also failed:', err2);
-            }
+          } else {
+            console.warn('[server] Server 2 start-job failed for requested high-res YouTube format:', err2);
           }
         }
       }
@@ -2497,8 +2491,11 @@ async function startServer() {
       const rawResHint = `${rawResParam} ${sanitizedFilename}`.toLowerCase();
       const isPrepareOnly = req.query.prepare === '1' || req.query.prepare === 'true';
       const explicitTargetShortSide = parseTargetShortSide(rawResParam);
+      const isYoutubeNativeStream = (u: string = targetUrl) =>
+        platform === 'youtube' ||
+        /(yt-dl\.click|mp3youtube\.cc|minecnv\.com|cnvmp3\.com|savetube|googlevideo\.com)/i.test(u);
       const targetShortSide =
-        !isOriginalRequest && !wantsMp3Output && sanitizedFilename.toLowerCase().endsWith('.mp4')
+        !isOriginalRequest && !wantsMp3Output && !isYoutubeNativeStream(targetUrl) && sanitizedFilename.toLowerCase().endsWith('.mp4')
           ? (explicitTargetShortSide ?? (!rawResParam ? parseTargetShortSide(sanitizedFilename) : null))
           : null;
 
@@ -3490,7 +3487,7 @@ async function startServer() {
         return;
       }
 
-      const isNonVideoExtension = /\.(jpg|jpeg|png|webp|zip|gif|mp3|m4a)$/i.test(sanitizedFilename);
+      const isNonVideoExtension = /\.(jpg|jpeg|png|webp|webm|zip|gif|mp3|m4a)$/i.test(sanitizedFilename);
       const isMp4DownloadTarget =
         !wantsMp3Output &&
         !isNonVideoExtension &&
@@ -3560,7 +3557,10 @@ async function startServer() {
         }
 
         const isUnsafeCodec =
-          fragmented || vCodec === 'hevc' || vCodec === 'av1' || vCodec === 'vp9';
+          vCodec === 'hevc' ||
+          vCodec === 'av1' ||
+          vCodec === 'vp9' ||
+          (fragmented && !isYoutubeNativeStream(streamUrl));
         const needsAudioRepair = aCodec === 'other';
         return { headChunks, isUnsafeCodec, needsAudioRepair };
       };
@@ -3720,6 +3720,7 @@ async function startServer() {
       else if (sanitizedFilename.endsWith('.webp')) mimeType = 'image/webp';
       else if (sanitizedFilename.endsWith('.mp3')) mimeType = 'audio/mpeg';
       else if (sanitizedFilename.endsWith('.zip')) mimeType = 'application/zip';
+      else if (sanitizedFilename.endsWith('.webm') && !hasExplicitImageType) mimeType = 'video/webm';
       else if (sanitizedFilename.endsWith('.mp4') && !hasExplicitImageType) mimeType = 'video/mp4';
       else if (activeContentType && !activeContentType.includes('text/')) mimeType = activeContentType.split(';')[0].trim();
 

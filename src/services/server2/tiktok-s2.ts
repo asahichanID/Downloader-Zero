@@ -130,6 +130,18 @@ export async function resolveTikTokShortUrl(rawUrl: string): Promise<string> {
   return extracted;
 }
 
+export interface TikTokVideoGear {
+  bucket: number;
+  resolution: string;
+  width: number;
+  height: number;
+  url: string;
+  size?: number;
+  bitRate?: number;
+  isH264: boolean;
+  isCookieFree: boolean;
+}
+
 export interface TikWMData {
   id: string;
   title: string;
@@ -153,6 +165,7 @@ export interface TikWMData {
     duration?: number;
   };
   images?: string[];
+  gears?: TikTokVideoGear[];
   play_count?: number;
   digg_count?: number;
   comment_count?: number;
@@ -478,7 +491,7 @@ async function fetchTikTokWebHtmlData(targetUrl: string, awemeId: string): Promi
         return /_\d*1$/.test((gearName || '').trim());
       };
 
-      const bitrateGears: Array<{ bitRate: number; url: string; fallbackUrl: string; size?: number; height: number; isH264: boolean; isCookieFree: boolean }> = Array.isArray(item.video?.bitrateInfo)
+      const bitrateGears: Array<{ bitRate: number; url: string; fallbackUrl: string; size?: number; width: number; height: number; isH264: boolean; isCookieFree: boolean }> = Array.isArray(item.video?.bitrateInfo)
         ? item.video.bitrateInfo
             .map((g: any) => {
               const urlList: string[] = Array.isArray(g?.PlayAddr?.UrlList) ? g.PlayAddr.UrlList : [];
@@ -503,6 +516,7 @@ async function fetchTikTokWebHtmlData(targetUrl: string, awemeId: string): Promi
                 url: anyValidUrl,
                 fallbackUrl: anyValidUrl,
                 size: Number(g?.PlayAddr?.DataSize || 0) || undefined,
+                width: Number(g?.PlayAddr?.Width || 0),
                 height: Number(g?.PlayAddr?.Height || 0),
                 isH264: !isBytevc1OrHevc(g?.CodecType, g?.GearName),
                 isCookieFree: Boolean(cookieFreeUrl)
@@ -534,6 +548,9 @@ async function fetchTikTokWebHtmlData(targetUrl: string, awemeId: string): Promi
       if (pageCookies) {
         if (hdUrl) registerTikTokCdnCookies(hdUrl, pageCookies);
         if (sdUrl) registerTikTokCdnCookies(sdUrl, pageCookies);
+        for (const bg of bitrateGears) {
+          if (bg.url) registerTikTokCdnCookies(bg.url, pageCookies);
+        }
       } else if (
         hdUrl.includes('webapp-prime.tiktok.com') &&
         sdUrl.includes('webapp-prime.tiktok.com') &&
@@ -544,6 +561,10 @@ async function fetchTikTokWebHtmlData(targetUrl: string, awemeId: string): Promi
       }
 
       if (!hdUrl && !sdUrl && imgs.length === 0 && !musicUrl) continue;
+
+      const normalizedGearList = deduplicateTikTokGears(
+        bitrateGears.map((g) => toTikTokVideoGear(g.width, g.height, g.url, g.size, g.bitRate, g.isH264, g.isCookieFree))
+      );
 
         return {
           id: String(item.id || awemeId || `tt-${Date.now()}`),
@@ -567,6 +588,7 @@ async function fetchTikTokWebHtmlData(targetUrl: string, awemeId: string): Promi
               }
             : undefined,
           images: imgs.length > 0 ? imgs : undefined,
+          ...(normalizedGearList.length > 0 ? { gears: normalizedGearList } : {}),
           play_count: item.stats?.playCount ? Number(item.stats.playCount) : undefined,
           digg_count: item.stats?.diggCount ? Number(item.stats.diggCount) : undefined,
           comment_count: item.stats?.commentCount ? Number(item.stats.commentCount) : undefined,
@@ -891,6 +913,59 @@ async function fetchOfficialTikTokFeed(awemeId: string): Promise<any | null> {
   }
 }
 
+function mapShortSideToTikTokBucket(width: number, height: number): { bucket: number; res: string } {
+  const shortSide = width > 0 && height > 0 ? Math.min(width, height) : (height || width || 0);
+  if (shortSide >= 2000) return { bucket: 2160, res: '4K' };
+  if (shortSide >= 1350) return { bucket: 1440, res: '2K' };
+  if (shortSide >= 1000) return { bucket: 1080, res: '1080p' };
+  if (shortSide >= 680) return { bucket: 720, res: '720p' };
+  if (shortSide >= 500) return { bucket: 540, res: '540p' };
+  if (shortSide >= 420) return { bucket: 480, res: '480p' };
+  if (shortSide > 0) return { bucket: 360, res: '360p' };
+  return { bucket: 720, res: '720p' };
+}
+
+function toTikTokVideoGear(
+  width: number,
+  height: number,
+  url: string,
+  size: number | undefined,
+  bitRate: number | undefined,
+  isH264: boolean,
+  isCookieFree: boolean
+): TikTokVideoGear {
+  const { bucket, res } = mapShortSideToTikTokBucket(width, height);
+  return {
+    bucket,
+    resolution: res,
+    width,
+    height,
+    url,
+    size: size && size > 0 ? size : undefined,
+    bitRate: bitRate && bitRate > 0 ? bitRate : undefined,
+    isH264,
+    isCookieFree
+  };
+}
+
+function deduplicateTikTokGears(list: TikTokVideoGear[]): TikTokVideoGear[] {
+  const sorted = [...list]
+    .filter((g) => Boolean(g.url))
+    .sort((a, b) => {
+      if (b.bucket !== a.bucket) return b.bucket - a.bucket;
+      if (a.isCookieFree !== b.isCookieFree) return a.isCookieFree ? -1 : 1;
+      if (a.isH264 !== b.isH264) return a.isH264 ? -1 : 1;
+      return (b.bitRate || 0) - (a.bitRate || 0);
+    });
+  const byBucket = new Map<number, TikTokVideoGear>();
+  for (const g of sorted) {
+    if (!byBucket.has(g.bucket)) {
+      byBucket.set(g.bucket, g);
+    }
+  }
+  return [...byBucket.values()].sort((a, b) => b.bucket - a.bucket);
+}
+
 function convertOfficialFeedToTikWMData(item: any, awemeId: string): TikWMData | null {
   if (!item) return null;
   const imgs: string[] = Array.isArray(item.image_post_info?.images)
@@ -902,7 +977,9 @@ function convertOfficialFeedToTikWMData(item: any, awemeId: string): TikWMData |
   const normalizedGears = gears
     .map((g: any) => ({
       bitRate: Number(g?.bit_rate || 0),
+      width: Number(g?.play_addr?.width || 0),
       height: Number(g?.play_addr?.height || 0),
+      size: Number(g?.play_addr?.data_size || 0) || undefined,
       url: g?.play_addr?.url_list?.find((u: string) => typeof u === 'string' && u.startsWith('http')) || '',
       isH264:
         Number(g?.is_bytevc1 || 0) === 0 &&
@@ -917,11 +994,16 @@ function convertOfficialFeedToTikWMData(item: any, awemeId: string): TikWMData |
   const h264Gears = normalizedGears.filter((g) => g.isH264);
   const topH264 = h264Gears[0];
   const topAny = normalizedGears[0];
+  const sdGear = h264Gears[h264Gears.length - 1] || normalizedGears[normalizedGears.length - 1];
   const hdUrl = topH264?.url || topAny?.url || item.video?.play_addr?.url_list?.[0] || '';
-  const sdUrl = h264Gears[h264Gears.length - 1]?.url || normalizedGears[normalizedGears.length - 1]?.url || hdUrl;
+  const sdUrl = sdGear?.url || hdUrl;
   const musicUrl = item.music?.play_url?.url_list?.[0] || '';
 
   if (!hdUrl && !sdUrl && imgs.length === 0 && !musicUrl) return null;
+
+  const dedupedGears = deduplicateTikTokGears(
+    normalizedGears.map((g) => toTikTokVideoGear(g.width, g.height, g.url, g.size, g.bitRate, g.isH264, true))
+  );
 
   return {
     id: String(item.aweme_id || awemeId || `tt-${Date.now()}`),
@@ -932,6 +1014,8 @@ function convertOfficialFeedToTikWMData(item: any, awemeId: string): TikWMData |
     duration: item.video?.duration ? Math.round(Number(item.video.duration) / 1000) : 0,
     play: sdUrl,
     hdplay: hdUrl,
+    size: sdGear?.size,
+    hd_size: topH264?.size || topAny?.size,
     music: musicUrl,
     music_info: item.music
       ? {
@@ -942,6 +1026,7 @@ function convertOfficialFeedToTikWMData(item: any, awemeId: string): TikWMData |
         }
       : undefined,
     images: imgs.length > 0 ? imgs : undefined,
+    ...(dedupedGears.length > 0 ? { gears: dedupedGears } : {}),
     play_count: item.statistics?.play_count,
     digg_count: item.statistics?.digg_count,
     comment_count: item.statistics?.comment_count,
@@ -1144,8 +1229,10 @@ export async function getCachedOrFetchTikTokData(
       primaryEngines.push(tvP);
     }
 
+    let officialFeedPromise: Promise<TikWMData | null> | null = null;
     if (awemeId) {
-      const offP = tryOfficialFeed().then((r) => {
+      officialFeedPromise = tryOfficialFeed();
+      const offP = officialFeedPromise.then((r) => {
         if (isUsableResult(r)) return r;
         throw new Error('Official feed unavailable');
       });
@@ -1183,7 +1270,29 @@ export async function getCachedOrFetchTikTokData(
 
     if (fastRacers.length > 0) {
       try {
-        return await Promise.any(fastRacers);
+        const winner = await Promise.any(fastRacers);
+        // If fast winner (e.g. TikWM/TikVideoApp) lacked per-resolution gears, enrich briefly from parallel OfficialFeed
+        if ((!winner.gears || winner.gears.length === 0) && officialFeedPromise) {
+          const offData = await Promise.race([
+            officialFeedPromise.catch(() => null),
+            new Promise<null>((r) => setTimeout(() => r(null), 650))
+          ]);
+          if (offData?.gears && offData.gears.length > 0) {
+            winner.gears = offData.gears;
+            if (!winner.hd_size && offData.hd_size) winner.hd_size = offData.hd_size;
+            if (!winner.size && offData.size) winner.size = offData.size;
+            storeCachedTikTokEntry(
+              [
+                winner.id ? `id:${winner.id}` : '',
+                awemeId ? `id:${awemeId}` : '',
+                `url:${cleanedUrl}`,
+                `url:${target}`
+              ],
+              winner
+            );
+          }
+        }
+        return winner;
       } catch {}
     }
 
@@ -1314,54 +1423,63 @@ export async function resolveTikTokServer2(
   }
 
   // -------------------------------------------------------------
-  // RESOLUTION CASE 3: VIDEO QUALITIES (4K / 2K / 1080p / 720p / 480p)
+  // RESOLUTION CASE 3: AUTHENTIC VIDEO TIERS (Matched to real gears or distinct HD/SD streams)
   // -------------------------------------------------------------
   const normalizedRes = (resolution || '').toLowerCase().trim();
   const formatIdLower = (formatId || '').toLowerCase().trim();
 
   const isOriginal = normalizedRes === 'original' || formatIdLower.includes('original');
-  const is4K = !isOriginal && (normalizedRes.includes('4k') || normalizedRes.includes('2160') || formatIdLower.includes('4k') || formatIdLower.includes('2160'));
-  const is2K = !isOriginal && (normalizedRes.includes('2k') || normalizedRes.includes('1440') || formatIdLower.includes('2k') || formatIdLower.includes('1440')) && !is4K;
-  const is1080p = !isOriginal && (normalizedRes.includes('1080') || formatIdLower.includes('1080')) && !is4K && !is2K;
-  const is720p = !isOriginal && (normalizedRes.includes('720') || formatIdLower.includes('720')) && !is4K && !is2K && !is1080p;
-  const is480p = !isOriginal && (normalizedRes.includes('480') || normalizedRes.includes('360') || formatIdLower.includes('480')) && !is4K && !is2K && !is1080p && !is720p;
+  let requestedBucket = 1080;
+  if (!isOriginal) {
+    if (normalizedRes.includes('4k') || normalizedRes.includes('2160') || formatIdLower.includes('4k') || formatIdLower.includes('2160')) requestedBucket = 2160;
+    else if (normalizedRes.includes('2k') || normalizedRes.includes('1440') || formatIdLower.includes('2k') || formatIdLower.includes('1440')) requestedBucket = 1440;
+    else if (normalizedRes.includes('1080') || formatIdLower.includes('1080')) requestedBucket = 1080;
+    else if (normalizedRes.includes('720') || formatIdLower.includes('720')) requestedBucket = 720;
+    else if (normalizedRes.includes('540') || formatIdLower.includes('540')) requestedBucket = 540;
+    else if (normalizedRes.includes('480') || formatIdLower.includes('480')) requestedBucket = 480;
+    else if (normalizedRes.includes('360') || formatIdLower.includes('360')) requestedBucket = 360;
+  }
 
   const hdPlayUrl = pickFresh(data.hdplay);
   const standardPlayUrl = pickFresh(data.play);
   const wmPlayUrl = pickFresh(data.wmplay);
 
-  const pickOfficialFeedStream = async (awemeIdStr: string, preferLowBitrate: boolean): Promise<string> => {
+  const pickOfficialFeedStream = async (awemeIdStr: string, targetBucket: number | null): Promise<string> => {
     if (!awemeIdStr) return '';
     const officialItem = await fetchOfficialTikTokFeed(awemeIdStr);
     const gears: any[] = Array.isArray(officialItem?.video?.bit_rate) ? officialItem.video.bit_rate : [];
     const mapped = gears
-      .map((g: any) => ({
-        bitRate: Number(g?.bit_rate || 0),
-        height: Number(g?.play_addr?.height || 0),
-        url: g?.play_addr?.url_list?.find((u: string) => typeof u === 'string' && u.startsWith('http')) || '',
-        isH264:
-          Number(g?.is_bytevc1 || 0) === 0 &&
-          !/h265|hevc|hvc1|hev1|bytevc1|av1|av01/i.test(`${g?.codec_type || ''} ${g?.gear_name || ''}`)
-      }))
+      .map((g: any) => {
+        const w = Number(g?.play_addr?.width || 0);
+        const h = Number(g?.play_addr?.height || 0);
+        const { bucket } = mapShortSideToTikTokBucket(w, h);
+        return {
+          bitRate: Number(g?.bit_rate || 0),
+          bucket,
+          url: g?.play_addr?.url_list?.find((u: string) => typeof u === 'string' && u.startsWith('http')) || '',
+          isH264:
+            Number(g?.is_bytevc1 || 0) === 0 &&
+            !/h265|hevc|hvc1|hev1|bytevc1|av1|av01/i.test(`${g?.codec_type || ''} ${g?.gear_name || ''}`)
+        };
+      })
       .filter((g: any) => Boolean(g.url));
     if (mapped.length === 0) {
       return officialItem?.video?.play_addr?.url_list?.[0] || '';
     }
     const h264Only = mapped.filter((g) => g.isH264);
-    if (preferLowBitrate) {
-      const pool = (h264Only.length > 0 ? h264Only : mapped).sort((a, b) => a.bitRate - b.bitRate);
-      return pool[0]?.url || '';
+    const pool = h264Only.length > 0 ? h264Only : mapped;
+    if (targetBucket !== null) {
+      const exact = pool.find((g) => g.bucket === targetBucket);
+      if (exact) return exact.url;
+      const nearestLower = [...pool].filter((g) => g.bucket <= targetBucket).sort((a, b) => b.bucket - a.bucket);
+      if (nearestLower[0]) return nearestLower[0].url;
     }
-    if (h264Only.length > 0) {
-      h264Only.sort((a, b) => b.height - a.height || b.bitRate - a.bitRate);
-      return h264Only[0].url;
-    }
-    mapped.sort((a, b) => b.height - a.height || b.bitRate - a.bitRate);
-    return mapped[0]?.url || '';
+    const desc = [...pool].sort((a, b) => b.bucket - a.bucket || b.bitRate - a.bitRate);
+    return desc[0]?.url || '';
   };
 
   // Ensure TikWM/third-party HD URLs that encode as ByteVC1/HEVC are automatically swapped to clean H.264 (avc1)
-  const ensureSafeH264VideoCandidate = async (primaryCandidate: string, preferLowBitrate: boolean): Promise<string> => {
+  const ensureSafeH264VideoCandidate = async (primaryCandidate: string, targetBucket: number | null): Promise<string> => {
     if (primaryCandidate && primaryCandidate.startsWith('http')) {
       const verdict = await probeRemoteMp4CodecVerdict(primaryCandidate);
       if (verdict !== 'unsafe') {
@@ -1374,11 +1492,19 @@ export async function resolveTikTokServer2(
     if (standardPlayUrl && standardPlayUrl !== primaryCandidate) fallbacks.push(standardPlayUrl);
 
     const [offUrl, webData] = await Promise.all([
-      awemeId ? pickOfficialFeedStream(awemeId, preferLowBitrate).catch(() => '') : Promise.resolve(''),
+      awemeId ? pickOfficialFeedStream(awemeId, targetBucket).catch(() => '') : Promise.resolve(''),
       data._sourceEngine !== 'TikTok Web HTML' ? fetchTikTokWebHtmlData(cleanTikTokUrl(target), awemeId).catch(() => null) : Promise.resolve(null)
     ]);
     if (offUrl && offUrl !== primaryCandidate) fallbacks.unshift(offUrl);
-    if (webData?.hdplay && webData.hdplay !== primaryCandidate) fallbacks.unshift(webData.hdplay);
+    if (webData?.gears?.length && targetBucket !== null) {
+      const matchedWebGear =
+        webData.gears.find((g) => g.bucket === targetBucket) ||
+        webData.gears.find((g) => g.bucket <= targetBucket);
+      if (matchedWebGear?.url && matchedWebGear.url !== primaryCandidate) fallbacks.unshift(matchedWebGear.url);
+    }
+    if (webData?.hdplay && webData.hdplay !== primaryCandidate && (targetBucket === null || targetBucket >= 1080)) {
+      fallbacks.push(webData.hdplay);
+    }
     if (webData?.play && webData.play !== primaryCandidate) fallbacks.push(webData.play);
 
     const uniqueCandidates = Array.from(new Set(fallbacks))
@@ -1401,9 +1527,9 @@ export async function resolveTikTokServer2(
     return primaryCandidate || standardPlayUrl || wmPlayUrl || '';
   };
 
-  // Strategy A0: Original -> Highest native H.264 master stream untouched without encode
+  // Strategy A: Original -> Highest native H.264 master stream untouched without encode
   if (isOriginal) {
-    const chosen = await ensureSafeH264VideoCandidate(hdPlayUrl || standardPlayUrl, false);
+    const chosen = await ensureSafeH264VideoCandidate(hdPlayUrl || standardPlayUrl, null);
     if (chosen && chosen.startsWith('http')) {
       return {
         downloadUrl: chosen,
@@ -1412,67 +1538,39 @@ export async function resolveTikTokServer2(
     }
   }
 
-  // Strategy A1: 4K Ultra HD (2160p) -> Master highest-bitrate unwatermarked H.264 stream
-  if (is4K) {
-    const chosen = await ensureSafeH264VideoCandidate(hdPlayUrl || standardPlayUrl, false);
-    if (chosen && chosen.startsWith('http')) {
-      return {
-        downloadUrl: chosen,
-        quality: '4K Ultra HD (2160p Master Tanpa Watermark)'
-      };
+  // Strategy B: Match authentic gear bucket if extracted from bitrateInfo / OfficialFeed
+  const gearsList = Array.isArray(data.gears) ? data.gears : [];
+  if (gearsList.length > 0) {
+    const exactGear =
+      gearsList.find((g) => g.bucket === requestedBucket) ||
+      gearsList.find((g) => g.bucket <= requestedBucket) ||
+      gearsList[gearsList.length - 1];
+    const gearUrl = pickFresh(exactGear?.url);
+    if (gearUrl) {
+      const chosen = await ensureSafeH264VideoCandidate(gearUrl, exactGear.bucket);
+      if (chosen && chosen.startsWith('http')) {
+        return {
+          downloadUrl: chosen,
+          quality: `${exactGear.resolution} (Tanpa Watermark)`
+        };
+      }
     }
   }
 
-  // Strategy A2: 2K Quad HD (1440p)
-  if (is2K) {
-    const chosen = await ensureSafeH264VideoCandidate(hdPlayUrl || standardPlayUrl, false);
-    if (chosen && chosen.startsWith('http')) {
-      return {
-        downloadUrl: chosen,
-        quality: '2K Quad HD (1440p Master Tanpa Watermark)'
-      };
-    }
-  }
-
-  // Strategy A3: 1080p Full HD -> Crisp H.264 high definition stream
-  if (is1080p) {
-    const chosen = await ensureSafeH264VideoCandidate(hdPlayUrl || standardPlayUrl, false);
-    if (chosen && chosen.startsWith('http')) {
-      return {
-        downloadUrl: chosen,
-        quality: '1080p Full HD (Tanpa Watermark)'
-      };
-    }
-  }
-
-  // Strategy B: 720p HD Standard -> Standard H.264 stream first
-  if (is720p) {
-    const chosen = await ensureSafeH264VideoCandidate(standardPlayUrl || hdPlayUrl, false);
-    if (chosen && chosen.startsWith('http')) {
-      return {
-        downloadUrl: chosen,
-        quality: '720p HD (Tanpa Watermark)'
-      };
-    }
-  }
-
-  // Strategy C: 480p / 360p SD -> Data saving H.264 stream
-  if (is480p) {
-    const chosen = await ensureSafeH264VideoCandidate(standardPlayUrl || hdPlayUrl, true);
-    if (chosen && chosen.startsWith('http')) {
-      return {
-        downloadUrl: chosen,
-        quality: '480p SD (Tanpa Watermark)'
-      };
-    }
-  }
-
-  // Default Fallback: Best available unwatermarked H.264 stream
-  const bestUrl = await ensureSafeH264VideoCandidate(hdPlayUrl || standardPlayUrl || wmPlayUrl, false);
-  if (bestUrl && bestUrl.startsWith('http')) {
+  // Strategy C: Distinct HD vs SD stream fallback when provider only gave hdplay & play
+  const preferLower = requestedBucket <= 720;
+  const candidatePoolUrl = preferLower
+    ? (standardPlayUrl || hdPlayUrl)
+    : (hdPlayUrl || standardPlayUrl);
+  const chosen = await ensureSafeH264VideoCandidate(candidatePoolUrl || wmPlayUrl, requestedBucket);
+  if (chosen && chosen.startsWith('http')) {
+    const actualRes =
+      preferLower && standardPlayUrl
+        ? (requestedBucket <= 540 ? '540p' : '720p')
+        : (hdPlayUrl ? '1080p' : '720p');
     return {
-      downloadUrl: bestUrl,
-      quality: hdPlayUrl ? '1080p Full HD (Tanpa Watermark)' : 'Kualitas Standar (Tanpa Watermark)'
+      downloadUrl: chosen,
+      quality: `${actualRes} (Tanpa Watermark)`
     };
   }
 
@@ -1546,11 +1644,89 @@ export async function collectTikTokCandidateUrls(
   return deduped.sort((a, b) => scoreUrl(a) - scoreUrl(b)).slice(0, 8);
 }
 
+export function buildAuthenticTikTokVideoFormats(data: TikWMData, sourceLabel = 'Server 2'): MediaFormat[] {
+  const out: MediaFormat[] = [];
+  if (Array.isArray(data.gears) && data.gears.length > 0) {
+    for (const gear of data.gears) {
+      const idSlug = gear.resolution.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const label =
+        gear.resolution === '4K' ? '4K Ultra HD (2160p Tanpa Watermark)'
+          : gear.resolution === '2K' ? '2K Quad HD (1440p Tanpa Watermark)'
+            : gear.resolution === '1080p' ? '1080p Full HD (Tanpa Watermark)'
+              : gear.resolution === '720p' ? '720p HD (Tanpa Watermark)'
+                : gear.resolution === '540p' ? '540p qHD (Tanpa Watermark)'
+                  : gear.resolution === '480p' ? '480p SD (Hemat Data)'
+                    : '360p Ringan';
+      out.push({
+        id: `tt-${idSlug}`,
+        quality: label,
+        resolution: gear.resolution,
+        type: 'video',
+        extension: 'mp4',
+        ...(gear.size ? { filesize: formatBytes(gear.size), filesizeBytes: gear.size } : {}),
+        url: '',
+        isDirect: true,
+        needsResolution: true,
+        note: `Stream asli ${gear.width && gear.height ? `${gear.width}×${gear.height}` : gear.resolution} tanpa watermark (${sourceLabel})`
+      });
+    }
+    return out;
+  }
+
+  const hasDistinctHdAndSd = Boolean(data.hdplay && data.play && data.hdplay !== data.play);
+  if (data.hdplay) {
+    out.push({
+      id: 'tt-1080',
+      quality: '1080p Full HD (Tanpa Watermark)',
+      resolution: '1080p',
+      type: 'video',
+      extension: 'mp4',
+      filesize: data.hd_size ? formatBytes(data.hd_size) : (data.size ? formatBytes(data.size) : undefined),
+      filesizeBytes: data.hd_size || data.size,
+      url: '',
+      isDirect: true,
+      needsResolution: true,
+      note: `Stream HD tertinggi asli tanpa watermark (${sourceLabel})`
+    });
+  }
+  if (data.play && (hasDistinctHdAndSd || !data.hdplay)) {
+    out.push({
+      id: 'tt-720',
+      quality: '720p HD (Tanpa Watermark)',
+      resolution: '720p',
+      type: 'video',
+      extension: 'mp4',
+      filesize: data.size ? formatBytes(data.size) : undefined,
+      filesizeBytes: data.size,
+      url: '',
+      isDirect: true,
+      needsResolution: true,
+      note: `Stream standar tanpa watermark (${sourceLabel})`
+    });
+  }
+  if (out.length === 0 && (data.wmplay || !data.images?.length)) {
+    out.push({
+      id: 'tt-720',
+      quality: '720p HD (Tanpa Watermark)',
+      resolution: '720p',
+      type: 'video',
+      extension: 'mp4',
+      filesize: data.size ? formatBytes(data.size) : undefined,
+      filesizeBytes: data.size,
+      url: '',
+      isDirect: true,
+      needsResolution: true,
+      note: `Stream standar TikTok (${sourceLabel})`
+    });
+  }
+  return out;
+}
+
 /**
  * =========================================================================
  * SERVER 2 TIKTOK METADATA SCRAPER
  * =========================================================================
- * Scrapes metadata and builds all formats corresponding to actual stream options.
+ * Scrapes metadata and builds only authentic formats matching real streams.
  */
 export async function scrapeTikTokServer2(rawUrl: string): Promise<MediaMetadata> {
   const target = await resolveTikTokShortUrl(rawUrl);
@@ -1604,77 +1780,9 @@ export async function scrapeTikTokServer2(rawUrl: string): Promise<MediaMetadata
     });
   }
 
-  // 4K Ultra HD
-  formats.push({
-    id: 'tt-4k',
-    quality: '4K Ultra HD (2160p Tanpa Watermark)',
-    resolution: '4K',
-    type: 'video',
-    extension: 'mp4',
-    filesize: data.hd_size ? `~ ${formatBytes(Math.round(data.hd_size * 1.5))}` : (data.size ? `~ ${formatBytes(Math.round(data.size * 1.8))}` : undefined),
-    url: '',
-    isDirect: true,
-    needsResolution: true,
-    note: 'Kualitas Ultra HD 4K tertinggi tanpa watermark (Server 2)'
-  });
-
-  // 2K Quad HD (1440p)
-  formats.push({
-    id: 'tt-2k',
-    quality: '2K Quad HD (1440p Tanpa Watermark)',
-    resolution: '2K',
-    type: 'video',
-    extension: 'mp4',
-    filesize: data.hd_size ? `~ ${formatBytes(Math.round(data.hd_size * 1.25))}` : (data.size ? `~ ${formatBytes(Math.round(data.size * 1.4))}` : undefined),
-    url: '',
-    isDirect: true,
-    needsResolution: true,
-    note: 'Kualitas 2K Quad HD jernih tajam tanpa watermark (Server 2)'
-  });
-
-  // 1080p Full HD
-  formats.push({
-    id: 'tt-1080',
-    quality: '1080p Full HD (Tanpa Watermark)',
-    resolution: '1080p',
-    type: 'video',
-    extension: 'mp4',
-    filesize: data.hd_size ? formatBytes(data.hd_size) : (data.size ? formatBytes(data.size) : undefined),
-    filesizeBytes: data.hd_size || data.size,
-    url: '',
-    isDirect: true,
-    needsResolution: true,
-    note: 'Kualitas Full HD 1080p asli jernih (Server 2)'
-  });
-
-  // 720p HD Standard
-  formats.push({
-    id: 'tt-720',
-    quality: '720p HD (Tanpa Watermark)',
-    resolution: '720p',
-    type: 'video',
-    extension: 'mp4',
-    filesize: data.size ? formatBytes(data.size) : undefined,
-    filesizeBytes: data.size,
-    url: '',
-    isDirect: true,
-    needsResolution: true,
-    note: 'Format HD standar hemat kuota (Server 2)'
-  });
-
-  // 480p SD
-  formats.push({
-    id: 'tt-480',
-    quality: '480p SD (Hemat Data)',
-    resolution: '480p',
-    type: 'video',
-    extension: 'mp4',
-    filesize: data.size ? `~ ${formatBytes(Math.round(data.size * 0.6))}` : undefined,
-    url: '',
-    isDirect: true,
-    needsResolution: true,
-    note: 'Format SD hemat kuota data seluler'
-  });
+  if (!isPhotoSlide || data.hdplay || data.play || data.wmplay) {
+    formats.push(...buildAuthenticTikTokVideoFormats(data, 'Server 2'));
+  }
 
   // Audio MP3 (320 / 256 / 128 kbps)
   const audioDur = durationSec > 0 ? durationSec : 30;

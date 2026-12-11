@@ -436,12 +436,12 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
     return await scrapeYouTubePost(target);
   }
 
-  // Dedicated Server 2 fast free scraper (or auto mode when Server 1 quota is already known exhausted)
-  if (serverMode === 'server2' || (serverMode === 'auto' && isNeoxrKeyKnownLimited(apiKey) && !skipS2Retry)) {
+  // Prioritize Server 2 free Ultra-HD keyless engine in both server2 and auto mode (fails over to S1 only if S2 errors)
+  if ((serverMode === 'server2' || serverMode === 'auto') && !skipS2Retry) {
     try {
       return await scrapeYouTubeServer2(target);
     } catch (s2Err) {
-      if (skipS2Retry) throw s2Err;
+      if (skipS2Retry || serverMode === 'server2') throw s2Err;
       console.warn('[YouTube] Server 2 unavailable, failing over flexibly to Server 1:', s2Err);
       return await scrapeYouTube(target, apiKey, 'server1', true);
     }
@@ -622,68 +622,47 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
   const bestVideoUrl = direct720Url || direct480Url || direct360Url || '';
   const bestAudioUrl = directAudioUrl || bestVideoUrl;
 
-  const videoResolutions = [
-    {
-      label: '4K (2160p Ultra HD)',
-      format: '2160',
-      res: '4K',
-      note: 'Kualitas sinematik 4K UHD tertinggi',
-      url: bestVideoUrl,
-      needsResolution: serverMode !== 'server1'
-    },
-    {
-      label: '2K (1440p Quad HD)',
-      format: '1440',
-      res: '2K',
-      note: 'Super tajam 2K Quad HD (1440p)',
-      url: bestVideoUrl,
-      needsResolution: serverMode !== 'server1'
-    },
-    {
-      label: '1080p Full HD',
-      format: '1080',
-      res: '1080p',
-      note: 'Standar kualitas Full HD jernih',
-      url: bestVideoUrl,
-      needsResolution: serverMode !== 'server1'
-    },
-    {
+  // Emit ONLY authentic resolutions returned by Server 1 (never fabricate fake 4K/2K/1080p pointing to 720p)
+  const authenticS1Entries: Array<{ label: string; format: string; res: string; note: string; url: string }> = [];
+  if (direct720Url) {
+    authenticS1Entries.push({
       label: '720p HD (Unduhan Cepat)',
       format: '720',
       res: '720p',
-      note: 'Resolusi HD siap unduh langsung',
-      url: direct720Url || bestVideoUrl,
-      needsResolution: !direct720Url && !bestVideoUrl
-    },
-    {
+      note: 'Resolusi HD 720p langsung dari Server 1',
+      url: direct720Url
+    });
+  }
+  if (direct480Url) {
+    authenticS1Entries.push({
       label: '480p Standard',
       format: '480',
       res: '480p',
-      note: 'Hemat kuota dan cepat diunduh',
-      url: direct480Url || bestVideoUrl,
-      needsResolution: !direct480Url
-    },
-    {
+      note: 'Resolusi SD 480p langsung dari Server 1',
+      url: direct480Url
+    });
+  }
+  if (direct360Url) {
+    authenticS1Entries.push({
       label: '360p Ringan',
       format: '360',
       res: '360p',
-      note: 'Ukuran paling hemat untuk ponsel',
-      url: direct360Url || bestVideoUrl,
-      needsResolution: !direct360Url
-    }
-  ];
+      note: 'Resolusi 360p langsung dari Server 1',
+      url: direct360Url
+    });
+  }
 
-  videoResolutions.forEach((q) => {
+  authenticS1Entries.forEach((q) => {
     formats.push({
       id: `yt-${q.format}`,
       quality: q.label,
       resolution: q.res,
       type: 'video',
       extension: 'mp4',
-      url: q.url || bestVideoUrl,
-      isDirect: Boolean(q.url || bestVideoUrl) && !q.needsResolution,
-      needsResolution: q.needsResolution || !Boolean(q.url || bestVideoUrl),
-      note: q.url && !q.needsResolution ? 'Unduhan langsung instan siap simpan' : q.note
+      url: q.url,
+      isDirect: Boolean(q.url),
+      needsResolution: !Boolean(q.url),
+      note: q.note
     });
   });
 

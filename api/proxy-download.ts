@@ -836,6 +836,7 @@ export default async function handler(req: any, res: any) {
         );
       };
       const getSpAudioReferer = (audioTarget: string): string => {
+        if (audioTarget.includes('yt-dl.click') || audioTarget.includes('mp3youtube.cc')) return 'https://iframe.y2meta-uk.com/';
         if (audioTarget.includes('minecnv.com') || audioTarget.includes('cnvmp3.com')) return 'https://cnvmp3.com/';
         if (audioTarget.includes('savetube')) return 'https://save-tube.com/';
         if (audioTarget.includes('googlevideo') || audioTarget.includes('youtube')) return 'https://www.youtube.com/';
@@ -1064,6 +1065,7 @@ export default async function handler(req: any, res: any) {
       if (candidateUrl.includes('tiktok.com')) return 'https://www.tiktok.com/';
       if (platform === 'instagram' || candidateUrl.includes('instagram') || candidateUrl.includes('cdninstagram')) return 'https://www.instagram.com/';
       if (platform === 'facebook' || candidateUrl.includes('facebook') || candidateUrl.includes('fbcdn')) return 'https://www.facebook.com/';
+      if (candidateUrl.includes('yt-dl.click') || candidateUrl.includes('mp3youtube.cc')) return 'https://iframe.y2meta-uk.com/';
       if (candidateUrl.includes('savetube')) return 'https://save-tube.com/';
       if (candidateUrl.includes('minecnv.com') || candidateUrl.includes('cnvmp3.com')) return 'https://cnvmp3.com/';
       if (
@@ -1118,7 +1120,7 @@ export default async function handler(req: any, res: any) {
 
       const preferRefererFirst = Boolean(
         ref &&
-        /(minecnv|cnvmp3|savetube|tikwm|tikcdn|ssstik|snapcdn|tokcdn|\/aweme\/v1\/play|terabox|1024tera)/i.test(candidateUrl)
+        /(yt-dl\.click|mp3youtube|minecnv|cnvmp3|savetube|tikwm|tikcdn|ssstik|snapcdn|tokcdn|\/aweme\/v1\/play|terabox|1024tera)/i.test(candidateUrl)
       );
 
       const cleanConfig = {
@@ -1287,8 +1289,11 @@ export default async function handler(req: any, res: any) {
     const rawResHint = `${rawResParam} ${sanitizedFilename}`.toLowerCase();
     const isPrepareOnly = query.prepare === '1' || req.query?.prepare === '1' || query.prepare === 'true';
     const explicitTargetShortSide = parseTargetShortSide(rawResParam);
+    const isYoutubeNativeStream = (u: string = targetUrl) =>
+      platform === 'youtube' ||
+      /(yt-dl\.click|mp3youtube\.cc|minecnv\.com|cnvmp3\.com|savetube|googlevideo\.com)/i.test(u);
     const targetShortSide =
-      !isOriginalRequest && !wantsMp3OutputEarly && sanitizedFilename.toLowerCase().endsWith('.mp4')
+      !isOriginalRequest && !wantsMp3OutputEarly && !isYoutubeNativeStream(targetUrl) && sanitizedFilename.toLowerCase().endsWith('.mp4')
         ? (explicitTargetShortSide ?? (!rawResParam ? parseTargetShortSide(sanitizedFilename) : null))
         : null;
 
@@ -2275,7 +2280,7 @@ export default async function handler(req: any, res: any) {
       return;
     }
 
-    const isNonVideoExtension = /\.(jpg|jpeg|png|webp|zip|gif|mp3|m4a)$/i.test(sanitizedFilename);
+    const isNonVideoExtension = /\.(jpg|jpeg|png|webp|webm|zip|gif|mp3|m4a)$/i.test(sanitizedFilename);
     const isMp4DownloadTarget =
       !wantsMp3Output &&
       !isNonVideoExtension &&
@@ -2345,7 +2350,10 @@ export default async function handler(req: any, res: any) {
       }
 
       const isUnsafeCodec =
-        fragmented || vCodec === 'hevc' || vCodec === 'av1' || vCodec === 'vp9';
+        vCodec === 'hevc' ||
+        vCodec === 'av1' ||
+        vCodec === 'vp9' ||
+        (fragmented && !isYoutubeNativeStream(streamUrl));
       const needsAudioRepair = aCodec === 'other';
       return { headChunks, isUnsafeCodec, needsAudioRepair };
     };
@@ -2505,6 +2513,7 @@ export default async function handler(req: any, res: any) {
     else if (sanitizedFilename.endsWith('.webp')) mimeType = 'image/webp';
     else if (sanitizedFilename.endsWith('.mp3')) mimeType = 'audio/mpeg';
     else if (sanitizedFilename.endsWith('.zip')) mimeType = 'application/zip';
+    else if (sanitizedFilename.endsWith('.webm') && !hasExplicitImageType) mimeType = 'video/webm';
     else if (sanitizedFilename.endsWith('.mp4') && !hasExplicitImageType) mimeType = 'video/mp4';
     else if (activeContentType && !activeContentType.includes('text/')) mimeType = activeContentType.split(';')[0].trim();
 

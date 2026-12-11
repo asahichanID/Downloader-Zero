@@ -5,19 +5,11 @@ import {
   getCachedOrFetchTikTokData,
   getTikTokCdnCookieForUrl,
   collectTikTokCandidateUrls,
+  buildAuthenticTikTokVideoFormats,
   type TikTokResolveOptions
 } from '../server2/tiktok-s2.ts';
 export { collectTikTokCandidateUrls };
 import { buildMetadataSongHint } from '../songHints.ts';
-
-// Helper to format bytes
-function formatBytes(bytes?: number): string {
-  if (!bytes || bytes <= 0) return '';
-  const k = 1024;
-  const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
-}
 
 // Helper to format duration in mm:ss or hh:mm:ss
 function formatDuration(seconds?: number): string {
@@ -96,77 +88,7 @@ export async function extractTikTokPreview(rawUrl: string): Promise<MediaMetadat
   }
 
   if (hasVideoStream || !isPhotoSlide) {
-    // Format Video 4K Ultra HD
-    formats.push({
-      id: 'tt-4k',
-      quality: '4K Ultra HD (2160p Tanpa Watermark)',
-      resolution: '4K',
-      type: 'video',
-      extension: 'mp4',
-      filesize: d.hd_size ? `~ ${formatBytes(Math.round(d.hd_size * 1.5))}` : (d.size ? `~ ${formatBytes(Math.round(d.size * 1.8))}` : undefined),
-      url: '',
-      isDirect: true,
-      needsResolution: true,
-      note: 'Kualitas Ultra HD 4K tertinggi tanpa watermark'
-    });
-
-    // Format Video 2K Quad HD
-    formats.push({
-      id: 'tt-2k',
-      quality: '2K Quad HD (1440p Tanpa Watermark)',
-      resolution: '2K',
-      type: 'video',
-      extension: 'mp4',
-      filesize: d.hd_size ? `~ ${formatBytes(Math.round(d.hd_size * 1.25))}` : (d.size ? `~ ${formatBytes(Math.round(d.size * 1.4))}` : undefined),
-      url: '',
-      isDirect: true,
-      needsResolution: true,
-      note: 'Kualitas 2K Quad HD jernih tajam tanpa watermark'
-    });
-
-    // Format Video 1080p Full HD
-    formats.push({
-      id: 'tt-1080',
-      quality: '1080p Full HD (Tanpa Watermark)',
-      resolution: '1080p',
-      type: 'video',
-      extension: 'mp4',
-      filesize: d.hd_size ? formatBytes(d.hd_size) : (d.size ? formatBytes(d.size) : undefined),
-      filesizeBytes: d.hd_size || d.size,
-      url: '',
-      isDirect: true,
-      needsResolution: true,
-      note: 'Kualitas Full HD 1080p asli jernih'
-    });
-
-    // Format Video 720p HD
-    formats.push({
-      id: 'tt-720',
-      quality: '720p HD (Tanpa Watermark)',
-      resolution: '720p',
-      type: 'video',
-      extension: 'mp4',
-      filesize: d.size ? formatBytes(d.size) : undefined,
-      filesizeBytes: d.size,
-      url: '',
-      isDirect: true,
-      needsResolution: true,
-      note: 'Format HD standar hemat kuota'
-    });
-
-    // Format Video 480p SD
-    formats.push({
-      id: 'tt-480',
-      quality: '480p SD (Hemat Data)',
-      resolution: '480p',
-      type: 'video',
-      extension: 'mp4',
-      filesize: d.size ? `~ ${formatBytes(Math.round(d.size * 0.6))}` : undefined,
-      url: '',
-      isDirect: true,
-      needsResolution: true,
-      note: 'Format SD hemat kuota data seluler'
-    });
+    formats.push(...buildAuthenticTikTokVideoFormats(d, d._sourceEngine || 'TikTok Engine'));
   }
 
   // Format Audio 320 / 256 / 128 kbps MP3

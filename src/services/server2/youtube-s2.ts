@@ -353,6 +353,9 @@ interface CliptoMediaItem {
   quality?: string;
   width?: number;
   height?: number;
+  bitrate?: number;
+  size?: number;
+  contentLength?: number | string;
   extension?: string;
   is_audio?: boolean;
   url?: string;
@@ -473,12 +476,13 @@ async function fetchCliptoYouTubeInfo(canonicalUrl: string, videoId: string): Pr
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'Accept': 'application/json, text/plain, */*',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
         'Origin': 'https://www.clipto.com',
-        'Referer': 'https://www.clipto.com/media-downloader/youtube-downloader'
+        'Referer': 'https://www.clipto.com/id/media-downloader/youtube-downloader'
       },
       body: JSON.stringify({ url: canonicalUrl }),
-      signal: AbortSignal.timeout(6500)
+      signal: AbortSignal.timeout(10000)
     });
     if (!res.ok) return null;
     const json = (await res.json()) as CliptoYouTubeInfo;
@@ -623,65 +627,118 @@ async function resolveCnvmp3Download(
   throw new Error('Server 2 YouTube: Gagal menyiapkan stream video untuk resolusi ini.');
 }
 
-async function resolveCliptoYouTubeDownload(
+const MP3YT_HEADERS_BASE: Record<string, string> = {
+  'Accept': '*/*',
+  'Accept-Language': 'en-US,en;q=0.9',
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+  'Origin': 'https://iframe.y2meta-uk.com',
+  'Referer': 'https://iframe.y2meta-uk.com/'
+};
+
+function formatApproxBytes(bytes?: number): string | undefined {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return undefined;
+  const k = 1024;
+  const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+  const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k)));
+  return `~ ${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+}
+
+async function resolveMp3YouTubeDownload(
   canonicalUrl: string,
-  videoId: string,
   requestedHeight: number,
   isAudio: boolean,
-  requestedKbps: number,
-  excludeHost = ''
-): Promise<{ downloadUrl: string; quality: string } | null> {
-  if (excludeHost.includes('clipto')) return null;
-  if (videoId) {
-    cliptoInfoCache.delete(videoId);
-  }
-  const info = await fetchCliptoYouTubeInfo(canonicalUrl, videoId);
-  if (!info?.medias?.length) return null;
+  requestedKbps: number
+): Promise<{ downloadUrl: string; quality: string; extension: 'mp4' | 'webm' | 'mp3' } | null> {
+  try {
+    const keyRes = await fetch(`https://api.mp3youtube.cc/v2/sanity/key?link=${encodeURIComponent(canonicalUrl)}`, {
+      method: 'GET',
+      headers: MP3YT_HEADERS_BASE,
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!keyRes.ok) return null;
+    const keyJson = await keyRes.json();
+    const token = typeof keyJson?.key === 'string' ? keyJson.key.trim() : '';
+    if (!token) return null;
 
-  const validMedias = info.medias.filter(
-    (m) => typeof m?.url === 'string' && isPublicHttpUrl(m.url)
-  );
-  if (validMedias.length === 0) return null;
+    if (isAudio) {
+      const bitrateNum = requestedKbps >= 320 ? 320 : requestedKbps >= 256 ? 256 : requestedKbps >= 192 ? 192 : requestedKbps >= 128 ? 128 : 64;
+      const formBody = new URLSearchParams({
+        link: canonicalUrl,
+        format: 'mp3',
+        audioBitrate: String(bitrateNum),
+        videoQuality: '720',
+        vCodec: 'h264'
+      }).toString();
 
-  if (isAudio) {
-    const audioCand =
-      validMedias.find((m) => m.type === 'audio' && m.extension?.toLowerCase() === 'mp3') ||
-      validMedias.find((m) => m.type === 'audio' || m.is_audio) ||
-      validMedias.find((m) => m.type === 'video' && Number(m.height || 0) <= 360) ||
-      validMedias[0];
-    if (audioCand?.url) {
+      const convRes = await fetch('https://api.mp3youtube.cc/v2/converter', {
+        method: 'POST',
+        headers: {
+          ...MP3YT_HEADERS_BASE,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'key': token
+        },
+        body: formBody,
+        signal: AbortSignal.timeout(25000)
+      });
+      if (!convRes.ok) return null;
+      const convJson = await convRes.json();
+      const dlUrl = typeof convJson?.url === 'string' ? convJson.url.trim() : '';
+      if (dlUrl && isPublicHttpUrl(dlUrl)) {
+        return {
+          downloadUrl: dlUrl,
+          quality: `MP3 Audio (${bitrateNum} kbps)`,
+          extension: 'mp3'
+        };
+      }
+      return null;
+    }
+
+    // 4K (2160) & 2K (1440) require vCodec=vp9 (outputs genuine VP9+Opus .webm); <= 1080p uses h264 (.mp4)
+    const targetQ =
+      requestedHeight >= 2160 ? 2160 :
+      requestedHeight >= 1440 ? 1440 :
+      requestedHeight >= 1080 ? 1080 :
+      requestedHeight >= 720 ? 720 :
+      requestedHeight >= 480 ? 480 :
+      requestedHeight >= 360 ? 360 :
+      requestedHeight >= 240 ? 240 : 144;
+
+    const vCodec = targetQ >= 1440 ? 'vp9' : 'h264';
+    const formBody = new URLSearchParams({
+      link: canonicalUrl,
+      format: 'mp4',
+      audioBitrate: '128',
+      videoQuality: String(targetQ),
+      vCodec
+    }).toString();
+
+    const convRes = await fetch('https://api.mp3youtube.cc/v2/converter', {
+      method: 'POST',
+      headers: {
+        ...MP3YT_HEADERS_BASE,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'key': token
+      },
+      body: formBody,
+      signal: AbortSignal.timeout(30000)
+    });
+    if (!convRes.ok) return null;
+    const convJson = await convRes.json();
+    const dlUrl = typeof convJson?.url === 'string' ? convJson.url.trim() : '';
+    const filenameHint = typeof convJson?.filename === 'string' ? convJson.filename.toLowerCase() : '';
+    if (dlUrl && isPublicHttpUrl(dlUrl)) {
+      const ext: 'webm' | 'mp4' = (vCodec === 'vp9' || filenameHint.endsWith('.webm')) ? 'webm' : 'mp4';
+      const meta = mapNumericQualityToMeta(targetQ);
       return {
-        downloadUrl: audioCand.url,
-        quality: `MP3 Audio (${requestedKbps || 128} kbps)`
+        downloadUrl: dlUrl,
+        quality: `${meta.res} ${ext.toUpperCase()}`,
+        extension: ext
       };
     }
     return null;
+  } catch {
+    return null;
   }
-
-  const videoCands = validMedias
-    .filter((m) => m.type === 'video' && (m.is_audio !== false || !validMedias.some((v) => v.type === 'video' && v.is_audio !== false)))
-    .map((m) => {
-      let h = Number(m.height) || 0;
-      if (!h && typeof m.quality === 'string') {
-        const qm = m.quality.match(/(\d{3,4})p/i);
-        if (qm?.[1]) h = Number(qm[1]);
-      }
-      return { url: m.url!, height: h };
-    })
-    .sort((a, b) => b.height - a.height);
-
-  const chosen =
-    videoCands.find((v) => v.height > 0 && v.height <= requestedHeight) ||
-    videoCands[0];
-
-  if (chosen?.url) {
-    const meta = mapNumericQualityToMeta(chosen.height || 720);
-    return {
-      downloadUrl: chosen.url,
-      quality: `${meta.res} MP4`
-    };
-  }
-  return null;
 }
 
 async function getSaveTubeCdnHost(forceRefresh = false): Promise<string> {
@@ -948,145 +1005,120 @@ export async function scrapeYouTubeServer2(rawUrl: string): Promise<MediaMetadat
     throw new Error('Link YouTube tidak valid. Gunakan link video, Shorts, youtu.be, atau Postingan Komunitas YouTube.');
   }
 
-  // Start SaveTube + PageEnrichment in parallel; only wait on CNV/Clipto if SaveTube doesn't immediately resolve
-  const saveTubePromise = fetchSaveTubeInfo(canonicalUrl, videoId).catch((err) => ({ error: err }));
-  const pageMetaPromise = fetchYouTubePageEnrichment(canonicalUrl, videoId);
-  const cliptoPromise = fetchCliptoYouTubeInfo(canonicalUrl, videoId).catch(() => null);
-
-  const [saveTubeOutcome, pageMeta] = await Promise.all([saveTubePromise, pageMetaPromise]);
-
-  // Fast path: SaveTube responded cleanly without waiting for 9s CNV fallback
-  if (saveTubeOutcome && !('error' in saveTubeOutcome) && saveTubeOutcome.info) {
-    const info = saveTubeOutcome.info;
-    const rawVideoFormats = Array.isArray(info.video_formats) ? info.video_formats : [];
-    const seenResolutions = new Set<number>();
-    const normalizedVideoEntries: Array<{ qualityNum: number; res: string; label: string; note: string }> = [];
-
-    for (const vf of rawVideoFormats) {
-      const qNum = Number(vf?.quality);
-      if (!qNum || isNaN(qNum) || seenResolutions.has(qNum)) continue;
-      seenResolutions.add(qNum);
-      const meta = mapNumericQualityToMeta(qNum);
-      normalizedVideoEntries.push({
-        qualityNum: qNum,
-        res: meta.res,
-        label: meta.label,
-        note: meta.note
-      });
-    }
-
-    normalizedVideoEntries.sort((a, b) => b.qualityNum - a.qualityNum);
-
-    const formats: MediaFormat[] = normalizedVideoEntries.map((entry) => ({
-      id: `yt-s2-${entry.qualityNum}`,
-      quality: entry.label,
-      resolution: entry.res,
-      type: 'video',
-      extension: 'mp4',
-      url: '',
-      isDirect: true,
-      needsResolution: true,
-      note: entry.note
-    }));
-
-    if (formats.length > 0 || (Array.isArray(info.audio_formats) && info.audio_formats.length > 0)) {
-      formats.push(...buildAudioFormats());
-      const durationSec = Number(info.duration) || pageMeta.duration || 0;
-      const durationFormatted =
-        info.durationLabel || (durationSec > 0 ? formatDuration(durationSec) : '03:30');
-
-      return {
-        id: videoId,
-        url: canonicalUrl,
-        platform: 'youtube',
-        title: pageMeta.title || info.title || 'YouTube Video',
-        author: pageMeta.author || 'YouTube Channel',
-        authorUrl: pageMeta.authorUrl,
-        thumbnail:
-          info.thumbnail ||
-          pageMeta.thumbnail ||
-          `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-        duration: durationSec || 210,
-        durationFormatted,
-        views: pageMeta.views,
-        likes: pageMeta.likes,
-        comments: pageMeta.comments,
-        ...(pageMeta.songInfo ? { songInfo: pageMeta.songInfo } : {}),
-        formats,
-        source: 'Server 2 YouTube Scraper',
-        createdAt: new Date().toISOString()
-      };
-    }
-  }
-
-  // Fallback: CNV + Clipto Keyless YouTube Engine (only reached if SaveTube is down/on cooldown)
-  const [cnvOutcome, cliptoOutcome] = await Promise.all([
-    fetchCnvVideoData(canonicalUrl, videoId).catch((err) => ({ error: err })),
-    cliptoPromise
+  // Primary discovery: Clipto (accurate per-video heights & sizes up to 4K) + PageEnrichment + CNV metadata
+  const [cliptoOutcome, pageMeta, cnvOutcome] = await Promise.all([
+    fetchCliptoYouTubeInfo(canonicalUrl, videoId).catch(() => null),
+    fetchYouTubePageEnrichment(canonicalUrl, videoId),
+    fetchCnvVideoData(canonicalUrl, videoId).catch(() => null)
   ]);
 
-  if (!cnvOutcome || 'error' in cnvOutcome) {
-    const stErr = saveTubeOutcome && 'error' in saveTubeOutcome ? (saveTubeOutcome.error as Error)?.message : '';
-    const cnvErr = cnvOutcome && 'error' in cnvOutcome ? (cnvOutcome.error as Error)?.message : '';
-    throw new Error(stErr || cnvErr || 'Server 2 YouTube gagal mengambil info video.');
-  }
+  const discoveredHeightBytes = new Map<number, number>();
+  const buckets = [2160, 1440, 1080, 720, 480, 360, 240, 144];
+  const normalizeHeightBucket = (h: number): number => {
+    if (h >= 2160) return 2160;
+    if (h >= 1440) return 1440;
+    if (h >= 1080) return 1080;
+    if (h >= 720) return 720;
+    if (h >= 480) return 480;
+    if (h >= 360) return 360;
+    if (h >= 240) return 240;
+    if (h >= 144) return 144;
+    return 0;
+  };
 
-  // Determine authentic available heights from Clipto if available, otherwise standard full HD ladder
-  const discoveredHeights = new Set<number>();
+  const durationSec = Number(cliptoOutcome?.duration) || pageMeta.duration || 0;
+
   if (cliptoOutcome?.medias && Array.isArray(cliptoOutcome.medias)) {
     for (const m of cliptoOutcome.medias) {
       if (m.type !== 'video') continue;
-      let h = Number(m.height) || 0;
-      if (!h && typeof m.quality === 'string') {
+      let rawH = Number(m.height) || 0;
+      if (!rawH && typeof m.quality === 'string') {
         const qm = m.quality.match(/(\d{3,4})p/i);
-        if (qm?.[1]) h = Number(qm[1]);
+        if (qm?.[1]) rawH = Number(qm[1]);
       }
-      if (h >= 2160) discoveredHeights.add(2160);
-      else if (h >= 1440) discoveredHeights.add(1440);
-      else if (h >= 1080) discoveredHeights.add(1080);
-      else if (h >= 720) discoveredHeights.add(720);
-      else if (h >= 480) discoveredHeights.add(480);
-      else if (h >= 360) discoveredHeights.add(360);
+      const bucket = normalizeHeightBucket(rawH);
+      if (!bucket) continue;
+
+      let bytes = Number(m.contentLength || m.size || 0);
+      if ((!bytes || isNaN(bytes)) && m.bitrate && durationSec > 0) {
+        bytes = Math.round(((Number(m.bitrate) * 1000) / 8) * durationSec);
+      }
+      const prev = discoveredHeightBytes.get(bucket) || 0;
+      if (bytes > prev || !discoveredHeightBytes.has(bucket)) {
+        discoveredHeightBytes.set(bucket, bytes > 0 ? bytes : prev);
+      }
     }
   }
 
+  // Only consult SaveTube if Clipto missed height discovery
+  let saveTubeFallbackInfo: SaveTubeInfo | null = null;
+  if (discoveredHeightBytes.size === 0) {
+    const stRes = await fetchSaveTubeInfo(canonicalUrl, videoId).catch(() => null);
+    if (stRes?.info) {
+      saveTubeFallbackInfo = stRes.info;
+      for (const vf of stRes.info.video_formats || []) {
+        const bucket = normalizeHeightBucket(Number(vf?.quality) || 0);
+        if (bucket && !discoveredHeightBytes.has(bucket)) {
+          discoveredHeightBytes.set(bucket, 0);
+        }
+      }
+    }
+  }
+
+  // Ensure we confirm the video actually exists via at least one metadata source
+  const resolvedTitle =
+    pageMeta.title ||
+    cliptoOutcome?.title ||
+    saveTubeFallbackInfo?.title ||
+    cnvOutcome?.title;
+
+  if (!resolvedTitle && discoveredHeightBytes.size === 0) {
+    throw new Error('Server 2 YouTube gagal mengambil info video. Pastikan tautan video publik dan valid.');
+  }
+
+  // Use ONLY confirmed authentic heights; if neither Clipto nor SaveTube returned heights, fall back conservatively to 1080p..360p (never fake 4K/2K)
   const heightList =
-    discoveredHeights.size > 0
-      ? [...discoveredHeights].sort((a, b) => b - a)
+    discoveredHeightBytes.size > 0
+      ? buckets.filter((b) => discoveredHeightBytes.has(b))
       : [1080, 720, 480, 360];
 
   const formats: MediaFormat[] = heightList.map((qNum) => {
     const meta = mapNumericQualityToMeta(qNum);
+    const bytes = discoveredHeightBytes.get(qNum) || 0;
+    const isUhdWebm = qNum >= 1440;
     return {
       id: `yt-s2-${qNum}`,
       quality: meta.label,
       resolution: meta.res,
       type: 'video',
-      extension: 'mp4',
+      extension: isUhdWebm ? 'webm' : 'mp4',
+      ...(bytes > 0 ? { filesize: formatApproxBytes(bytes), filesizeBytes: bytes } : {}),
       url: '',
       isDirect: true,
       needsResolution: true,
-      note: meta.note
+      note: isUhdWebm ? `${meta.note} · WebM VP9` : meta.note
     };
   });
 
   formats.push(...buildAudioFormats());
 
-  const durationSec = Number(cliptoOutcome?.duration) || pageMeta.duration || 0;
-  const durationFormatted = durationSec > 0 ? formatDuration(durationSec) : '03:30';
+  const finalDurationSec = Number(saveTubeFallbackInfo?.duration) || durationSec || 0;
+  const durationFormatted =
+    saveTubeFallbackInfo?.durationLabel || (finalDurationSec > 0 ? formatDuration(finalDurationSec) : '03:30');
 
   return {
     id: videoId,
     url: canonicalUrl,
     platform: 'youtube',
-    title: pageMeta.title || cnvOutcome.title || cliptoOutcome?.title || 'YouTube Video',
+    title: resolvedTitle || 'YouTube Video',
     author: pageMeta.author || cliptoOutcome?.author || 'YouTube Channel',
     authorUrl: pageMeta.authorUrl,
     thumbnail:
       pageMeta.thumbnail ||
       cliptoOutcome?.thumbnail ||
+      saveTubeFallbackInfo?.thumbnail ||
       `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-    duration: durationSec || 210,
+    duration: finalDurationSec || 210,
     durationFormatted,
     views: pageMeta.views,
     likes: pageMeta.likes,
@@ -1111,7 +1143,7 @@ export async function resolveYouTubeServer2(
   resolution: string,
   type: string,
   options?: { forceRefresh?: boolean; excludeCdnHost?: string }
-): Promise<{ downloadUrl: string; quality?: string }> {
+): Promise<{ downloadUrl: string; quality?: string; extension?: 'mp4' | 'webm' | 'mp3' }> {
   const videoId = extractYouTubeVideoId(rawUrl);
   const canonicalUrl = canonicalizeYouTubeUrl(rawUrl);
 
@@ -1126,8 +1158,16 @@ export async function resolveYouTubeServer2(
 
   // Parse requested numeric resolution / bitrate
   const combinedHint = `${resolution || ''} ${formatId || ''}`.toLowerCase();
+  const isOriginal = !isAudio && combinedHint.includes('original');
   let requestedHeight = 1080;
-  if (combinedHint.includes('original')) requestedHeight = 4320;
+  if (isOriginal) {
+    // Original keeps universal H.264 MP4 up to 1080p (explicit 4K/2K uses VP9 WebM)
+    const cachedClipto = cliptoInfoCache.get(videoId)?.info;
+    const maxMp4Height = cachedClipto?.medias
+      ?.filter((m) => m.type === 'video' && Number(m.height || 0) <= 1080)
+      .reduce((max, m) => Math.max(max, Number(m.height || 0)), 0) || 0;
+    requestedHeight = maxMp4Height >= 1080 ? 1080 : maxMp4Height >= 720 ? 720 : 1080;
+  }
   else if (combinedHint.includes('2160') || combinedHint.includes('4k')) requestedHeight = 2160;
   else if (combinedHint.includes('1440') || combinedHint.includes('2k')) requestedHeight = 1440;
   else if (combinedHint.includes('1080')) requestedHeight = 1080;
@@ -1141,10 +1181,11 @@ export async function resolveYouTubeServer2(
   const requestedKbps = kbpsMatch?.[1] ? Number(kbpsMatch[1]) : 128;
 
   const excludeHost = (options?.excludeCdnHost || '').toLowerCase();
+  const isFromMp3Yt = excludeHost.includes('yt-dl.click') || excludeHost.includes('mp3youtube');
   const isFromMineCnv = excludeHost.includes('minecnv') || excludeHost.includes('cnvmp3');
   const isFromSaveTube = excludeHost.includes('savetube');
 
-  const trySaveTubeEngine = async (forceStRefresh: boolean): Promise<{ downloadUrl: string; quality?: string } | null> => {
+  const trySaveTubeEngine = async (forceStRefresh: boolean): Promise<{ downloadUrl: string; quality?: string; extension?: 'mp4' | 'webm' | 'mp3' } | null> => {
     try {
       const { cdn, info } = await fetchSaveTubeInfo(canonicalUrl, videoId, {
         forceRefresh: forceStRefresh,
@@ -1207,7 +1248,8 @@ export async function resolveYouTubeServer2(
           if (dlUrl) {
             return {
               downloadUrl: dlUrl,
-              quality: `MP3 Audio (${resolution || `${q} kbps`})`
+              quality: `MP3 Audio (${resolution || `${q} kbps`})`,
+              extension: 'mp3'
             };
           }
         }
@@ -1248,7 +1290,8 @@ export async function resolveYouTubeServer2(
             const meta = mapNumericQualityToMeta(q);
             return {
               downloadUrl: dlUrl,
-              quality: `${meta.res} MP4`
+              quality: `${meta.res} MP4`,
+              extension: 'mp4'
             };
           }
         }
@@ -1257,19 +1300,26 @@ export async function resolveYouTubeServer2(
     return null;
   };
 
-  // Dynamic 3-engine waterfall respecting excludeHost so retries never loop back onto the same failing engine
-  const engineOrder: Array<'savetube' | 'cnvmp3' | 'clipto'> = isFromMineCnv
-    ? ['savetube', 'clipto', 'cnvmp3']
-    : isFromSaveTube
-      ? ['cnvmp3', 'clipto', 'savetube']
-      : ['savetube', 'cnvmp3', 'clipto'];
+  // Prioritize mp3youtube.cc first (genuine 4K/2K VP9 WebM + 1080p..144p H.264 MP4 + MP3),
+  // falling back cleanly to cnvmp3 and savetube while respecting excludeHost on retries.
+  const engineOrder: Array<'mp3youtube' | 'cnvmp3' | 'savetube'> = isFromMp3Yt
+    ? ['cnvmp3', 'savetube']
+    : isFromMineCnv
+      ? ['mp3youtube', 'savetube', 'cnvmp3']
+      : isFromSaveTube
+        ? ['mp3youtube', 'cnvmp3']
+        : ['mp3youtube', 'cnvmp3', 'savetube'];
 
   let lastErr: any = null;
   for (const engine of engineOrder) {
-    if (engine === 'savetube') {
-      // Force bypass cooldown if previous engine failed on minecnv/clipto or explicit forceRefresh
-      const stRes = await trySaveTubeEngine(Boolean(options?.forceRefresh) || isFromMineCnv);
-      if (stRes?.downloadUrl) return stRes;
+    if (engine === 'mp3youtube') {
+      const mp3YtRes = await resolveMp3YouTubeDownload(
+        canonicalUrl,
+        requestedHeight,
+        isAudio,
+        requestedKbps
+      );
+      if (mp3YtRes?.downloadUrl) return mp3YtRes;
     } else if (engine === 'cnvmp3') {
       try {
         const cnvRes = await resolveCnvmp3Download(
@@ -1280,24 +1330,18 @@ export async function resolveYouTubeServer2(
           requestedKbps,
           Boolean(options?.forceRefresh) || isFromMineCnv
         );
-        if (cnvRes?.downloadUrl) return cnvRes;
+        if (cnvRes?.downloadUrl) {
+          return {
+            ...cnvRes,
+            extension: isAudio ? 'mp3' : 'mp4'
+          };
+        }
       } catch (e) {
         lastErr = e;
       }
-    } else if (engine === 'clipto') {
-      try {
-        const clRes = await resolveCliptoYouTubeDownload(
-          canonicalUrl,
-          videoId,
-          requestedHeight,
-          isAudio,
-          requestedKbps,
-          excludeHost
-        );
-        if (clRes?.downloadUrl) return clRes;
-      } catch (e) {
-        lastErr = e;
-      }
+    } else if (engine === 'savetube') {
+      const stRes = await trySaveTubeEngine(Boolean(options?.forceRefresh) || isFromMineCnv || isFromMp3Yt);
+      if (stRes?.downloadUrl) return stRes;
     }
   }
 

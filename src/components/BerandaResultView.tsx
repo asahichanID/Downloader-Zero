@@ -1791,65 +1791,52 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
               const seenRes = new Set<string>();
 
               if (videoFormats.length > 0) {
-                // Map all native video formats returned by extractor
-                const nativeByKey = new Map<string, MediaFormat>();
+                // Collect ONLY authentic video resolutions extracted for this video
+                const nativeEntries: Array<{ key: string; weight: number; fmt: MediaFormat }> = [];
 
                 for (const vf of videoFormats) {
                   const key = normalizeResKey(vf.resolution || '');
                   if (!key || key === 'original' || /^\s*hd\s*$/i.test(key)) continue;
                   const weight = resOrderWeight(key);
-                  if (weight > 0 && !nativeByKey.has(key)) {
-                    nativeByKey.set(key, vf);
+                  if (weight > 0 && !seenRes.has(key)) {
+                    seenRes.add(key);
+                    nativeEntries.push({ key, weight, fmt: vf });
                   }
                 }
 
-                const topVid = videoFormats[0];
-                const topOrigUrl = prepared?.resolvedUrl || topVid.url || '';
+                nativeEntries.sort((a, b) => b.weight - a.weight);
+
+                const topMp4Vid =
+                  videoFormats.find((vf) => (vf.extension || 'mp4').toLowerCase() === 'mp4') ||
+                  videoFormats[0];
+                const topOrigUrl = prepared?.resolvedUrl || topMp4Vid.url || '';
                 const origDimLabel =
                   videoDimensions && videoDimensions.w > 0 && videoDimensions.h > 0
                     ? `${videoDimensions.w}×${videoDimensions.h}`
-                    : (topVid.resolution && !/^original$/i.test(topVid.resolution) ? topVid.resolution : 'MP4');
+                    : (topMp4Vid.resolution && !/^original$/i.test(topMp4Vid.resolution) ? topMp4Vid.resolution : 'MP4');
 
-                // 1. Original native quality (no re-encode)
+                // 1. Original native MP4 quality (universal browser & WhatsApp Status compatibility)
                 options.push({
                   key: 'original',
                   label: 'Original',
                   subtitle: `Kualitas Asli (${origDimLabel})${format?.filesize ? ` · ${format.filesize}` : ''}`,
                   kind: 'video',
                   format: {
-                    ...topVid,
-                    id: media.platform === 'tiktok' ? 'tt-original' : `${topVid.id || 'video'}-original`,
+                    ...topMp4Vid,
+                    id: media.platform === 'tiktok' ? 'tt-original' : `${topMp4Vid.id || 'video'}-original`,
                     resolution: 'Original',
                     quality: `Original (${origDimLabel})`,
                     type: 'video',
                     extension: 'mp4',
                     url: topOrigUrl,
-                    dashAudioUrl: format?.dashAudioUrl || topVid.dashAudioUrl,
+                    dashAudioUrl: format?.dashAudioUrl || topMp4Vid.dashAudioUrl,
                     isDirect: Boolean(topOrigUrl && topOrigUrl.startsWith('http')),
                     needsResolution: !Boolean(topOrigUrl && topOrigUrl.startsWith('http'))
                   }
                 });
 
-                // Pick highest-quality direct stream for HD/2K/4K and lowest direct stream for fast 480p/360p/240p downscaling
-                const directWithUrl = videoFormats.filter((vf) => vf.isDirect && vf.url && vf.url.startsWith('http'));
-                const directSortedDesc = [...directWithUrl].sort(
-                  (a, b) => resOrderWeight(normalizeResKey(b.resolution || '')) - resOrderWeight(normalizeResKey(a.resolution || ''))
-                );
-                const directSortedAsc = [...directWithUrl].sort(
-                  (a, b) => resOrderWeight(normalizeResKey(a.resolution || '')) - resOrderWeight(normalizeResKey(b.resolution || ''))
-                );
-
-                const bestDirect = directSortedDesc[0];
-                const bestStreamUrl = topOrigUrl.startsWith('http') ? topOrigUrl : (bestDirect?.url || '');
-                const bestDashAudio = topOrigUrl.startsWith('http')
-                  ? (format?.dashAudioUrl || topVid.dashAudioUrl)
-                  : bestDirect?.dashAudioUrl;
-
-                const lowDirect = directSortedAsc[0];
-                const lowStreamUrl = lowDirect?.url || bestStreamUrl;
-                const lowDashAudio = lowDirect ? lowDirect.dashAudioUrl : bestDashAudio;
-
-                const getTierSubtitle = (key: string, filesize?: string): string => {
+                const getTierSubtitle = (key: string, fmtItem: MediaFormat): string => {
+                  const extLabel = (fmtItem.extension || 'mp4').toUpperCase();
                   const tag =
                     key === '2160p'
                       ? 'Ultra HD 4K'
@@ -1859,62 +1846,33 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                           ? 'Full HD'
                           : key === '720p'
                             ? 'HD'
-                            : key === '480p'
-                              ? 'SD'
-                              : resOrderWeight(key) <= 360
-                                ? 'Hemat Kuota'
-                                : '';
-                  const parts = [`Video MP4${tag ? ` · ${tag}` : ''}`, filesize].filter(Boolean);
+                            : key === '540p'
+                              ? 'qHD'
+                              : key === '480p'
+                                ? 'SD'
+                                : resOrderWeight(key) <= 360
+                                  ? 'Hemat Kuota'
+                                  : '';
+                  const parts = [`Video ${extLabel}${tag ? ` · ${tag}` : ''}`, fmtItem.filesize].filter(Boolean);
                   return parts.join(' · ');
                 };
 
-                // 2. Complete resolution ladder from 4K (2160p) down to 240p (plus native 540p/144p if provided)
-                const standardLadder = ['2160p', '1440p', '1080p', '720p', '540p', '480p', '360p', '240p', '144p'];
-                for (const key of standardLadder) {
-                  if (seenRes.has(key)) continue;
-                  const weight = resOrderWeight(key);
-                  if (key === '540p' && !nativeByKey.has('540p')) continue;
-                  if (key === '144p' && !nativeByKey.has('144p')) continue;
-
-                  seenRes.add(key);
-                  const nativeMatch = nativeByKey.get(key);
+                // 2. Authentic extracted resolutions only (never synthesize fake 4K/2K buttons)
+                for (const entry of nativeEntries) {
+                  const { key, fmt } = entry;
                   const normalizedTargetRes = key === '2160p' ? '4K' : key === '1440p' ? '2K' : key;
-
-                  if (nativeMatch && (nativeMatch.url?.startsWith('http') || media.platform === 'youtube' || media.platform === 'tiktok')) {
-                    options.push({
-                      key,
-                      label: formatDisplayLabel(key, nativeMatch.resolution),
-                      subtitle: getTierSubtitle(key, nativeMatch.filesize),
-                      kind: 'video',
-                      format: {
-                        ...nativeMatch,
-                        resolution: normalizedTargetRes,
-                        type: 'video',
-                        extension: 'mp4'
-                      }
-                    });
-                  } else {
-                    const useUrl = weight >= 720 ? bestStreamUrl : lowStreamUrl;
-                    const useDash = weight >= 720 ? bestDashAudio : lowDashAudio;
-                    const needsRes = !Boolean(useUrl && useUrl.startsWith('http'));
-                    options.push({
-                      key,
-                      label: formatDisplayLabel(key),
-                      subtitle: getTierSubtitle(key),
-                      kind: 'video',
-                      format: {
-                        id: media.platform === 'tiktok' ? `tt-${key === '2160p' ? '4k' : key === '1440p' ? '2k' : key.replace(/p$/i, '')}` : `video-${key}`,
-                        quality: `${key} Video`,
-                        resolution: normalizedTargetRes,
-                        type: 'video',
-                        extension: 'mp4',
-                        url: needsRes ? '' : useUrl,
-                        dashAudioUrl: needsRes ? undefined : useDash,
-                        isDirect: !needsRes,
-                        needsResolution: needsRes
-                      }
-                    });
-                  }
+                  options.push({
+                    key,
+                    label: formatDisplayLabel(key, fmt.resolution),
+                    subtitle: getTierSubtitle(key, fmt),
+                    kind: 'video',
+                    format: {
+                      ...fmt,
+                      resolution: normalizedTargetRes,
+                      type: 'video',
+                      extension: fmt.extension || 'mp4'
+                    }
+                  });
                 }
               }
 

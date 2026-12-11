@@ -979,7 +979,7 @@ export default function App() {
     const qual = (fmt.quality || '').toLowerCase();
 
     if (res === 'original' || id.includes('original')) {
-      return '2160';
+      return 'original';
     }
     // Check 2K / 1440p explicitly first so 2K never gets overridden by 4K
     if (res === '2k' || res.includes('1440') || id.includes('1440') || id === 'tt-2k' || qual.includes('1440') || qual.includes('2k')) {
@@ -1053,6 +1053,8 @@ export default function App() {
     switch (ext.toLowerCase()) {
       case 'mp4':
         return 'video/mp4';
+      case 'webm':
+        return 'video/webm';
       case 'mp3':
         return 'audio/mpeg';
       case 'm4a':
@@ -1431,6 +1433,9 @@ export default function App() {
             resolvedFormat = {
               ...resolvedFormat,
               url: finalUrl,
+              ...(typeof startData.extension === 'string' && startData.extension
+                ? { extension: startData.extension }
+                : {}),
               ...(typeof startData.dashAudioUrl === 'string' && startData.dashAudioUrl.startsWith('http')
                 ? { dashAudioUrl: startData.dashAudioUrl }
                 : {})
@@ -1549,6 +1554,7 @@ export default function App() {
     const videoFormats = meta.formats.filter((f) => f.type === 'video');
     const baseVid =
       videoFormats.find((f) => (f.resolution || '').toLowerCase() === 'original') ||
+      videoFormats.find((f) => (f.extension || 'mp4').toLowerCase() === 'mp4') ||
       videoFormats[0] ||
       meta.formats[0];
 
@@ -1560,8 +1566,9 @@ export default function App() {
       baseVid.type === 'video'
         ? {
             ...baseVid,
-            id: meta.platform === 'tiktok' ? 'tt-original' : baseVid.id || 'video-original',
+            id: meta.platform === 'tiktok' ? 'tt-original' : `${baseVid.id || 'video'}-original`,
             resolution: 'Original',
+            extension: 'mp4',
             quality: `Original (${baseVid.resolution || 'Asli'})`
           }
         : baseVid;
@@ -1662,7 +1669,7 @@ export default function App() {
           setSelectedVideoRes(topTwitterVideo.resolution);
         }
       }
-    } else if (meta.platform === 'youtube' || meta.platform === 'instagram' || meta.platform === 'pinterest' || meta.platform === 'facebook') {
+    } else if (meta.platform === 'youtube' || meta.platform === 'tiktok' || meta.platform === 'instagram' || meta.platform === 'pinterest' || meta.platform === 'facebook') {
       const resVideos = meta.formats.filter((f) => f.type === 'video' && f.resolution);
       if (resVideos.length > 0 && selectedVideoRes.toLowerCase() !== 'original') {
         const curLower = selectedVideoRes.toLowerCase();
@@ -1922,6 +1929,9 @@ export default function App() {
                     resolvedFormat = {
                       ...resolvedFormat,
                       url: finalUrl,
+                      ...(typeof startData.extension === 'string' && startData.extension
+                        ? { extension: startData.extension }
+                        : {}),
                       ...(typeof startData.dashAudioUrl === 'string' && startData.dashAudioUrl.startsWith('http')
                         ? { dashAudioUrl: startData.dashAudioUrl }
                         : {})
@@ -2172,6 +2182,9 @@ export default function App() {
               resolvedFormat = {
                 ...resolvedFormat,
                 url: finalUrl,
+                ...(typeof startData.extension === 'string' && startData.extension
+                  ? { extension: startData.extension }
+                  : {}),
                 ...(typeof startData.dashAudioUrl === 'string' && startData.dashAudioUrl.startsWith('http')
                   ? { dashAudioUrl: startData.dashAudioUrl }
                   : {})

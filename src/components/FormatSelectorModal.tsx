@@ -98,16 +98,6 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
   const videoFormats = media.formats.filter((f) => f.type === 'video');
   const audioFormats = media.formats.filter((f) => f.type === 'audio');
 
-  // Video quality presets
-  const videoPresets = [
-    { id: '2160p', label: '4K Ultra HD', resolution: '2160p', badge: 'Ultra 4K' },
-    { id: '1440p', label: '2K Quad HD', resolution: '1440p', badge: '2K QHD' },
-    { id: '1080p', label: '1080p Full HD', resolution: '1080p', badge: 'Populer' },
-    { id: '720p', label: '720p HD', resolution: '720p', badge: 'Standar' },
-    { id: '480p', label: '480p SD', resolution: '480p', badge: 'Hemat Data' },
-    { id: '360p', label: '360p Low', resolution: '360p', badge: 'Cepat' },
-  ];
-
   // Audio quality presets
   const audioPresets = [
     { id: '320', label: '320 kbps Ultra HQ', quality: '320 kbps', badge: 'Master Jernih' },
@@ -118,22 +108,10 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
   const isSpotify = media.platform === 'spotify';
   const isTerabox = media.platform === 'terabox';
   const isTwitter = media.platform === 'twitter';
-  const isYouTubeServer2 =
-    media.platform === 'youtube' &&
-    videoFormats.length > 0 &&
-    (Boolean(media.source?.includes('Server 2')) || videoFormats.some((f) => f.id.startsWith('yt-s2-')));
-  const isInstagramServer2 =
-    media.platform === 'instagram' &&
-    videoFormats.length > 0 &&
-    (Boolean(media.source?.includes('Server 2')) || videoFormats.some((f) => f.id.startsWith('ig-s2-')));
-  const isPinterestServer2 =
-    media.platform === 'pinterest' &&
-    videoFormats.length > 0 &&
-    (Boolean(media.source?.includes('Server 2')) || videoFormats.some((f) => f.id.startsWith('pin-s2-')));
-  const isFacebookServer2 =
-    media.platform === 'facebook' &&
-    videoFormats.length > 0 &&
-    (Boolean(media.source?.includes('Server 2')) || videoFormats.some((f) => f.id.startsWith('fb-s2-')));
+  const isServer2Source = Boolean(media.source?.toLowerCase().includes('server 2'));
+  const isInstagramServer2 = media.platform === 'instagram' && isServer2Source;
+  const isPinterestServer2 = media.platform === 'pinterest' && isServer2Source;
+  const isFacebookServer2 = media.platform === 'facebook' && isServer2Source;
 
   const isSameResolution = (a: string, b: string): boolean => {
     const na = a.toLowerCase().trim();
@@ -150,42 +128,13 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
 
   const isSelectedOriginal = selectedVideoRes.trim().toLowerCase() === 'original';
 
-  const activeYoutubeRes = isYouTubeServer2
-    ? (isSelectedOriginal
-        ? 'Original'
-        : videoFormats.find((vf) => isSameResolution(vf.resolution || '', selectedVideoRes))?.resolution ||
-          videoFormats.find((vf) => isSameResolution(vf.resolution || '', '1080p'))?.resolution ||
-          videoFormats[0]?.resolution ||
-          '1080p')
-    : selectedVideoRes;
-
-  const activeInstagramRes = isInstagramServer2
-    ? (isSelectedOriginal
-        ? 'Original'
-        : videoFormats.find((vf) => isSameResolution(vf.resolution || '', selectedVideoRes))?.resolution ||
-          videoFormats.find((vf) => isSameResolution(vf.resolution || '', '1080p'))?.resolution ||
-          videoFormats[0]?.resolution ||
-          '1080p')
-    : selectedVideoRes;
-
-  const activePinterestRes = isPinterestServer2
-    ? (isSelectedOriginal
-        ? 'Original'
-        : videoFormats.find((vf) => isSameResolution(vf.resolution || '', selectedVideoRes))?.resolution ||
-          videoFormats.find((vf) => isSameResolution(vf.resolution || '', '720p'))?.resolution ||
-          videoFormats[0]?.resolution ||
-          '720p')
-    : selectedVideoRes;
-
-  const activeFacebookRes = isFacebookServer2
-    ? (isSelectedOriginal
-        ? 'Original'
-        : videoFormats.find((vf) => isSameResolution(vf.resolution || '', selectedVideoRes))?.resolution ||
-          videoFormats.find((vf) => isSameResolution(vf.resolution || '', '1080p'))?.resolution ||
-          videoFormats.find((vf) => isSameResolution(vf.resolution || '', '720p'))?.resolution ||
-          videoFormats[0]?.resolution ||
-          '720p')
-    : selectedVideoRes;
+  const activeNativeRes = isSelectedOriginal
+    ? 'Original'
+    : videoFormats.find((vf) => isSameResolution(vf.resolution || '', selectedVideoRes))?.resolution ||
+      videoFormats.find((vf) => isSameResolution(vf.resolution || '', '1080p'))?.resolution ||
+      videoFormats.find((vf) => isSameResolution(vf.resolution || '', '720p'))?.resolution ||
+      videoFormats[0]?.resolution ||
+      'Original';
 
   const calcAudioMb = (kbpsNum: number): string | undefined => {
     if (!media.duration || media.duration <= 0 || isNaN(kbpsNum)) return undefined;
@@ -285,102 +234,6 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
       return;
     }
 
-    if (isYouTubeServer2 && effectiveType === 'video') {
-      if (isSelectedOriginal && videoFormats[0]) {
-        const topYt = videoFormats[0];
-        onConfirmDownload({
-          ...topYt,
-          id: 'yt-s2-original',
-          resolution: 'Original',
-          quality: `Original (${topYt.resolution || 'Asli'} Tanpa Encode)`,
-          filesize: estimateVideoSizeLabel(topYt.resolution || '1080p', topYt.filesizeBytes) || topYt.filesize
-        });
-        return;
-      }
-      const exactYtFormat =
-        videoFormats.find((f) => isSameResolution(f.resolution || '', activeYoutubeRes)) ||
-        videoFormats[0];
-      if (exactYtFormat) {
-        onConfirmDownload({
-          ...exactYtFormat,
-          filesize: estimateVideoSizeLabel(exactYtFormat.resolution || activeYoutubeRes, exactYtFormat.filesizeBytes) || exactYtFormat.filesize
-        });
-      }
-      return;
-    }
-
-    if (isInstagramServer2 && effectiveType === 'video') {
-      if (isSelectedOriginal && videoFormats[0]) {
-        const topIg = videoFormats[0];
-        onConfirmDownload({
-          ...topIg,
-          id: `${topIg.id}-original`,
-          resolution: 'Original',
-          quality: `Original (${topIg.resolution || 'Asli'} Tanpa Encode)`,
-          filesize: estimateVideoSizeLabel(topIg.resolution || '1080p', topIg.filesizeBytes) || topIg.filesize
-        });
-        return;
-      }
-      const exactIgFormat =
-        videoFormats.find((f) => isSameResolution(f.resolution || '', activeInstagramRes)) ||
-        videoFormats[0];
-      if (exactIgFormat) {
-        onConfirmDownload({
-          ...exactIgFormat,
-          filesize: estimateVideoSizeLabel(exactIgFormat.resolution || activeInstagramRes, exactIgFormat.filesizeBytes) || exactIgFormat.filesize
-        });
-      }
-      return;
-    }
-
-    if (isPinterestServer2 && effectiveType === 'video') {
-      if (isSelectedOriginal && videoFormats[0]) {
-        const topPin = videoFormats[0];
-        onConfirmDownload({
-          ...topPin,
-          id: `${topPin.id}-original`,
-          resolution: 'Original',
-          quality: `Original (${topPin.resolution || 'Asli'} Tanpa Encode)`,
-          filesize: estimateVideoSizeLabel(topPin.resolution || '720p', topPin.filesizeBytes) || topPin.filesize
-        });
-        return;
-      }
-      const exactPinFormat =
-        videoFormats.find((f) => isSameResolution(f.resolution || '', activePinterestRes)) ||
-        videoFormats[0];
-      if (exactPinFormat) {
-        onConfirmDownload({
-          ...exactPinFormat,
-          filesize: estimateVideoSizeLabel(exactPinFormat.resolution || activePinterestRes, exactPinFormat.filesizeBytes) || exactPinFormat.filesize
-        });
-      }
-      return;
-    }
-
-    if (isFacebookServer2 && effectiveType === 'video') {
-      if (isSelectedOriginal && videoFormats[0]) {
-        const topFb = videoFormats[0];
-        onConfirmDownload({
-          ...topFb,
-          id: `${topFb.id}-original`,
-          resolution: 'Original',
-          quality: `Original (${topFb.resolution || 'Asli'} Tanpa Encode)`,
-          filesize: estimateVideoSizeLabel(topFb.resolution || '720p', topFb.filesizeBytes) || topFb.filesize
-        });
-        return;
-      }
-      const exactFbFormat =
-        videoFormats.find((f) => isSameResolution(f.resolution || '', activeFacebookRes)) ||
-        videoFormats[0];
-      if (exactFbFormat) {
-        onConfirmDownload({
-          ...exactFbFormat,
-          filesize: estimateVideoSizeLabel(exactFbFormat.resolution || activeFacebookRes, exactFbFormat.filesizeBytes) || exactFbFormat.filesize
-        });
-      }
-      return;
-    }
-
     if (effectiveType === 'audio') {
       const matched = audioFormats.find((f) => {
         const r = (f.resolution || '').toLowerCase();
@@ -411,104 +264,48 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
             filesize: chosenEstSize
           };
       onConfirmDownload(matchAudio);
-    } else {
-      const targetRes = selectedVideoRes.toLowerCase();
-      if (targetRes === 'original') {
-        const topFmt = videoFormats[0];
-        const topSize = topFmt
-          ? (estimateVideoSizeLabel(topFmt.resolution || '1080p', topFmt.filesizeBytes) || topFmt.filesize)
-          : undefined;
-        const origFormat: MediaFormat = topFmt
-          ? {
-              ...topFmt,
-              id: media.platform === 'tiktok' ? 'tt-original' : `${topFmt.id || 'video'}-original`,
-              quality: 'Original (Tanpa Encode)',
-              resolution: 'Original',
-              filesize: topSize,
-              type: 'video',
-              extension: 'mp4'
-            }
-          : {
-              id: media.platform === 'tiktok' ? 'tt-original' : 'video-original',
-              quality: 'Original (Tanpa Encode)',
-              resolution: 'Original',
-              type: 'video',
-              extension: 'mp4',
-              url: '',
-              isDirect: false,
-              needsResolution: true
-            };
-        onConfirmDownload(origFormat);
-        return;
-      }
+      return;
+    }
 
-      const is2K = targetRes.includes('1440') || targetRes.includes('2k');
-      const is4K = targetRes.includes('2160') || targetRes.includes('4k');
+    if (isSelectedOriginal || videoFormats.length === 0) {
+      const topMp4 =
+        videoFormats.find((vf) => (vf.extension || 'mp4').toLowerCase() === 'mp4') ||
+        videoFormats[0];
+      const topSize = topMp4
+        ? (estimateVideoSizeLabel(topMp4.resolution || '1080p', topMp4.filesizeBytes) || topMp4.filesize)
+        : undefined;
+      const origFormat: MediaFormat = topMp4
+        ? {
+            ...topMp4,
+            id: media.platform === 'tiktok' ? 'tt-original' : `${topMp4.id || 'video'}-original`,
+            quality: `Original (${topMp4.resolution || 'Asli'} Tanpa Encode)`,
+            resolution: 'Original',
+            filesize: topSize,
+            type: 'video',
+            extension: 'mp4'
+          }
+        : {
+            id: media.platform === 'tiktok' ? 'tt-original' : 'video-original',
+            quality: 'Original (Tanpa Encode)',
+            resolution: 'Original',
+            type: 'video',
+            extension: 'mp4',
+            url: '',
+            isDirect: false,
+            needsResolution: true
+          };
+      onConfirmDownload(origFormat);
+      return;
+    }
 
-      // Strictly find matching format for the selected resolution
-      let matchVideo = videoFormats.find((f) => {
-        const r = (f.resolution || '').toLowerCase();
-        const q = (f.quality || '').toLowerCase();
-        const id = (f.id || '').toLowerCase();
-        if (is2K) {
-          // Strictly match 2K or 1440, NEVER 4K or 2160!
-          return (r === '2k' || r.includes('1440') || q.includes('1440') || q.includes('2k') || id.includes('1440') || id.includes('2k')) &&
-                 !r.includes('4k') && !r.includes('2160') && !q.includes('4k') && !q.includes('2160');
-        }
-        if (is4K) {
-          return r === '4k' || r.includes('2160') || q.includes('2160') || q.includes('4k') || id.includes('2160') || id.includes('4k');
-        }
-        return r.includes(targetRes) || q.includes(targetRes) || id.includes(targetRes);
+    const exactFormat =
+      videoFormats.find((f) => isSameResolution(f.resolution || '', activeNativeRes)) ||
+      videoFormats[0];
+    if (exactFormat) {
+      onConfirmDownload({
+        ...exactFormat,
+        filesize: estimateVideoSizeLabel(exactFormat.resolution || activeNativeRes, exactFormat.filesizeBytes) || exactFormat.filesize
       });
-
-      if (matchVideo) {
-        const resolvedResTag = is2K ? '2K' : is4K ? '4K' : selectedVideoRes;
-        const estLabel = estimateVideoSizeLabel(resolvedResTag, matchVideo.filesizeBytes);
-        if (is2K) {
-          matchVideo = {
-            ...matchVideo,
-            id: matchVideo.id && !matchVideo.id.includes('4k') ? matchVideo.id : 'tt-2k',
-            resolution: '2K',
-            filesize: estLabel || matchVideo.filesize,
-            quality: matchVideo.quality && !matchVideo.quality.includes('4K') ? matchVideo.quality : '2K Quad HD (1440p Tanpa Watermark)'
-          };
-        } else if (is4K) {
-          matchVideo = {
-            ...matchVideo,
-            resolution: '4K',
-            filesize: estLabel || matchVideo.filesize,
-            quality: matchVideo.quality || '4K Ultra HD (2160p Tanpa Watermark)'
-          };
-        } else {
-          matchVideo = {
-            ...matchVideo,
-            resolution: resolvedResTag,
-            filesize: estLabel || matchVideo.filesize
-          };
-        }
-      } else {
-        // If not found in media.formats, build dedicated format strictly matching selection
-        const preset = videoPresets.find((p) => p.resolution === selectedVideoRes || p.id === selectedVideoRes);
-        const resolvedTag = is2K ? '2K' : (is4K ? '4K' : selectedVideoRes);
-        const directSourceVid =
-          media.platform !== 'youtube'
-            ? videoFormats.find((vf) => vf.isDirect && vf.url && vf.url.startsWith('http'))
-            : undefined;
-        matchVideo = {
-          id: is2K ? 'tt-2k' : (is4K ? 'tt-4k' : `video-${selectedVideoRes}`),
-          quality: preset ? preset.label : `${selectedVideoRes} Video`,
-          resolution: resolvedTag,
-          filesize: estimateVideoSizeLabel(resolvedTag, directSourceVid?.filesizeBytes),
-          type: 'video',
-          extension: 'mp4',
-          url: directSourceVid?.url || '',
-          dashAudioUrl: directSourceVid?.dashAudioUrl,
-          isDirect: Boolean(directSourceVid?.url),
-          needsResolution: !Boolean(directSourceVid?.url)
-        };
-      }
-
-      onConfirmDownload(matchVideo);
     }
   };
 
@@ -1083,169 +880,67 @@ export const FormatSelectorModal: React.FC<FormatSelectorModalProps> = React.mem
             ) : effectiveType === 'video' ? (
               <div>
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2 block">
-                  {isTwitter
-                    ? 'Resolusi Asli Tersedia (Server 2)'
-                    : isYouTubeServer2
-                      ? 'Resolusi Tersedia (YouTube Server 2)'
-                      : isInstagramServer2
-                        ? 'Resolusi Tersedia (Instagram Server 2)'
-                        : isPinterestServer2
-                          ? 'Resolusi Tersedia (Pinterest Server 2)'
-                          : isFacebookServer2
-                            ? 'Resolusi Tersedia (Facebook Server 2)'
-                            : 'Pilih Resolusi Video'}
+                  Resolusi Asli Tersedia
                 </label>
                 <div className="grid grid-cols-2 gap-2">
-                  {isTwitter
-                    ? videoFormats.map((fmt) => {
-                        const resLabel = fmt.resolution || 'HD';
-                        const activeRes = isSelectedOriginal
-                          ? 'Original'
-                          : videoFormats.some(
-                              (vf) => (vf.resolution || '').toLowerCase() === selectedVideoRes.toLowerCase()
-                            )
-                            ? selectedVideoRes
-                            : (videoFormats[0]?.resolution || '');
-                        const isSelected = !isSelectedOriginal && resLabel.toLowerCase() === activeRes.toLowerCase();
-                        const dimMatch = fmt.quality.match(/\(([^)]+)\)/);
-                        const estSz = estimateVideoSizeLabel(resLabel, fmt.filesizeBytes) || fmt.filesize;
-                        const detailText = dimMatch
-                          ? `${dimMatch[1]}${estSz ? ` · ${estSz}` : ''}`
-                          : (estSz || 'Stream Asli MP4');
-                        return (
-                          <button
-                            key={fmt.id}
-                            type="button"
-                            onClick={() => onSelectVideoRes(resLabel)}
-                            className={`p-3 rounded-xl border text-left transition-colors duration-150 active:scale-[0.98] cursor-pointer relative ${
-                              isSelected
-                                ? isNew
-                                  ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-500 dark:border-blue-400'
-                                  : 'rounded-2xl bg-sky-50 dark:bg-[#102450] border-sky-500 dark:border-cyan-400 ring-1 ring-sky-500/40 dark:ring-cyan-400/50 shadow-md shadow-sky-500/15 dark:shadow-cyan-500/20'
-                                : isNew
-                                  ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
-                                  : 'rounded-2xl bg-slate-50 dark:bg-[#0c1a3a]/70 border-slate-200 dark:border-blue-900/60 hover:border-sky-400 dark:hover:border-blue-600/60 hover:bg-slate-100 dark:hover:bg-[#0c1e42]'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                                {resLabel}
-                              </span>
-                              {isSelected && (
-                                <div className={`w-4 h-4 rounded-full flex items-center justify-center ${
-                                  isNew ? 'bg-blue-600 text-white' : 'bg-sky-600 dark:bg-cyan-400 text-white dark:text-black'
-                                }`}>
-                                  <Check className="w-2.5 h-2.5 stroke-[3]" />
-                                </div>
-                              )}
+                  {videoFormats.map((fmt) => {
+                    const resLabel = fmt.resolution || 'HD';
+                    const isSelected = !isSelectedOriginal && isSameResolution(resLabel, activeNativeRes);
+                    const dimMatch = isTwitter ? fmt.quality.match(/\(([^)]+)\)/) : null;
+                    const extUpper = (fmt.extension || 'mp4').toUpperCase();
+                    const baseTierText = dimMatch
+                      ? dimMatch[1]
+                      : resLabel === '4K' ? `Ultra 4K · ${extUpper}`
+                        : resLabel === '2K' ? `2K QHD · ${extUpper}`
+                          : resLabel === '1080p' ? `Full HD · ${extUpper}`
+                            : resLabel === '720p' ? `HD · ${extUpper}`
+                              : resLabel === '540p' ? `qHD · ${extUpper}`
+                                : resLabel === '480p' ? `SD · ${extUpper}`
+                                  : resLabel === '360p' ? `Ringan · ${extUpper}`
+                                    : resLabel === '240p' ? `Hemat Data · ${extUpper}`
+                                      : (fmt.quality || `${extUpper} Video`);
+                    const estSz = estimateVideoSizeLabel(resLabel, fmt.filesizeBytes) || fmt.filesize;
+                    const badgeText = estSz ? `${baseTierText} · ${estSz}` : baseTierText;
+                    return (
+                      <button
+                        key={fmt.id}
+                        type="button"
+                        onClick={() => onSelectVideoRes(resLabel)}
+                        className={`p-3 rounded-xl border text-left transition-colors duration-150 active:scale-[0.98] cursor-pointer relative ${
+                          isSelected
+                            ? isNew
+                              ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-500 dark:border-blue-400'
+                              : 'rounded-2xl bg-sky-50 dark:bg-[#102450] border-sky-500 dark:border-cyan-400 ring-1 ring-sky-500/40 dark:ring-cyan-400/50 shadow-md shadow-sky-500/15 dark:shadow-cyan-500/20'
+                            : isNew
+                              ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+                              : 'rounded-2xl bg-slate-50 dark:bg-[#0c1a3a]/70 border-slate-200 dark:border-blue-900/60 hover:border-sky-400 dark:hover:border-blue-600/60 hover:bg-slate-100 dark:hover:bg-[#0c1e42]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                            {resLabel}
+                          </span>
+                          {isSelected && (
+                            <div className={`w-4 h-4 rounded-full flex items-center justify-center ${
+                              isNew ? 'bg-blue-600 text-white' : 'bg-sky-600 dark:bg-cyan-400 text-white dark:text-black'
+                            }`}>
+                              <Check className="w-2.5 h-2.5 stroke-[3]" />
                             </div>
-                            <span className={`text-[11px] block mt-1 truncate ${isNew ? 'text-slate-500 dark:text-slate-400' : 'text-slate-500 dark:text-blue-200/70'}`}>
-                              {detailText}
-                            </span>
-                          </button>
-                        );
-                      })
-                    : (isYouTubeServer2 || isInstagramServer2 || isPinterestServer2 || isFacebookServer2)
-                      ? videoFormats.map((fmt) => {
-                          const resLabel = fmt.resolution || 'HD';
-                          const activeResTarget = isInstagramServer2
-                            ? activeInstagramRes
-                            : isPinterestServer2
-                              ? activePinterestRes
-                              : isFacebookServer2
-                                ? activeFacebookRes
-                                : activeYoutubeRes;
-                          const isSelected = !isSelectedOriginal && isSameResolution(resLabel, activeResTarget);
-                          const baseTierText =
-                            resLabel === '4K' ? 'Ultra 4K'
-                              : resLabel === '2K' ? '2K QHD'
-                              : resLabel === '1080p' ? 'Full HD'
-                              : resLabel === '720p' ? 'HD'
-                              : resLabel === '640p' ? 'HD'
-                              : resLabel === '540p' ? 'qHD'
-                              : resLabel === '480p' ? 'SD'
-                              : resLabel === '360p' ? 'Ringan'
-                              : resLabel === '240p' ? 'Hemat Data'
-                              : (fmt.quality || 'MP4 Video');
-                          const estSz = estimateVideoSizeLabel(resLabel, fmt.filesizeBytes) || fmt.filesize;
-                          const badgeText = estSz ? `${baseTierText} · ${estSz}` : baseTierText;
-                          return (
-                            <button
-                              key={fmt.id}
-                              type="button"
-                              onClick={() => onSelectVideoRes(resLabel)}
-                              className={`p-3 rounded-xl border text-left transition-colors duration-150 active:scale-[0.98] cursor-pointer relative ${
-                                isSelected
-                                  ? isNew
-                                    ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-500 dark:border-blue-400'
-                                    : 'rounded-2xl bg-sky-50 dark:bg-[#102450] border-sky-500 dark:border-cyan-400 ring-1 ring-sky-500/40 dark:ring-cyan-400/50 shadow-md shadow-sky-500/15 dark:shadow-cyan-500/20'
-                                  : isNew
-                                    ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
-                                    : 'rounded-2xl bg-slate-50 dark:bg-[#0c1a3a]/70 border-slate-200 dark:border-blue-900/60 hover:border-sky-400 dark:hover:border-blue-600/60 hover:bg-slate-100 dark:hover:bg-[#0c1e42]'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between">
-                                <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                                  {resLabel}
-                                </span>
-                                {isSelected && (
-                                  <div className={`w-4 h-4 rounded-full flex items-center justify-center ${
-                                    isNew ? 'bg-blue-600 text-white' : 'bg-sky-600 dark:bg-cyan-400 text-white dark:text-black'
-                                  }`}>
-                                    <Check className="w-2.5 h-2.5 stroke-[3]" />
-                                  </div>
-                                )}
-                              </div>
-                              <span className={`text-[11px] block mt-1 truncate ${isNew ? 'text-slate-500 dark:text-slate-400' : 'text-slate-500 dark:text-blue-200/70'}`}>
-                                {badgeText}
-                              </span>
-                            </button>
-                          );
-                        })
-                    : videoPresets.map((preset) => {
-                        const isSelected = selectedVideoRes === preset.resolution;
-                        const matchedRaw = videoFormats.find((vf) => isSameResolution(vf.resolution || '', preset.resolution));
-                        const estSz = estimateVideoSizeLabel(preset.resolution, matchedRaw?.filesizeBytes);
-                        return (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            onClick={() => onSelectVideoRes(preset.resolution)}
-                            className={`p-3 rounded-xl border text-left transition-colors duration-150 active:scale-[0.98] cursor-pointer relative ${
-                              isSelected
-                                ? isNew
-                                  ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-500 dark:border-blue-400'
-                                  : 'rounded-2xl bg-sky-50 dark:bg-[#102450] border-sky-500 dark:border-cyan-400 ring-1 ring-sky-500/40 dark:ring-cyan-400/50 shadow-md shadow-sky-500/15 dark:shadow-cyan-500/20'
-                                : isNew
-                                  ? 'bg-slate-50 dark:bg-[#111827] border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
-                                  : 'rounded-2xl bg-slate-50 dark:bg-[#0c1a3a]/70 border-slate-200 dark:border-blue-900/60 hover:border-sky-400 dark:hover:border-blue-600/60 hover:bg-slate-100 dark:hover:bg-[#0c1e42]'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                                {preset.resolution}
-                              </span>
-                              {isSelected && (
-                                <div className={`w-4 h-4 rounded-full flex items-center justify-center ${
-                                  isNew ? 'bg-blue-600 text-white' : 'bg-sky-600 dark:bg-cyan-400 text-white dark:text-black'
-                                }`}>
-                                  <Check className="w-2.5 h-2.5 stroke-[3]" />
-                                </div>
-                              )}
-                            </div>
-                            <span className={`text-[11px] block mt-1 truncate ${isNew ? 'text-slate-500 dark:text-slate-400' : 'text-slate-500 dark:text-blue-200/70'}`}>
-                              {estSz ? `${preset.badge} · ${estSz}` : preset.badge}
-                            </span>
-                          </button>
-                        );
-                      })}
+                          )}
+                        </div>
+                        <span className={`text-[11px] block mt-1 truncate ${isNew ? 'text-slate-500 dark:text-slate-400' : 'text-slate-500 dark:text-blue-200/70'}`}>
+                          {badgeText}
+                        </span>
+                      </button>
+                    );
+                  })}
 
-                  {/* Selectable "Original" Video Option (All Platforms — raw native source without re-encoding) */}
+                  {/* Selectable "Original" Video Option (All Platforms — raw native MP4 source without re-encoding) */}
                   {(() => {
-                    const usesNativeList = isTwitter || isYouTubeServer2 || isInstagramServer2 || isPinterestServer2 || isFacebookServer2;
-                    const itemCount = usesNativeList ? videoFormats.length : videoPresets.length;
-                    const spanFull = itemCount % 2 === 0;
-                    const topFmt = videoFormats[0];
+                    const spanFull = videoFormats.length % 2 === 0;
+                    const topFmt =
+                      videoFormats.find((vf) => (vf.extension || 'mp4').toLowerCase() === 'mp4') ||
+                      videoFormats[0];
                     const origEstSz = topFmt
                       ? (estimateVideoSizeLabel(topFmt.resolution || '1080p', topFmt.filesizeBytes) || topFmt.filesize)
                       : undefined;

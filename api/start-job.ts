@@ -4,7 +4,7 @@ import { isSafePublicUrl } from '../src/services/security.ts';
 function normalizeLoaderFormat(raw: string | undefined): string {
   if (!raw) return '1080';
   const f = String(raw).toLowerCase().trim();
-  if (f === 'original' || f.includes('original')) return '2160';
+  if (f === 'original' || f.includes('original')) return 'original';
   if (f === '2k' || f === '1440' || f === '1440p' || f.includes('1440') || f.includes('2k') || f.includes('qhd')) return '1440';
   if (f === '4k' || f === '2160' || f === '2160p' || f.includes('2160') || f.includes('4k')) return '2160';
   if (f === '1080' || f === '1080p' || f.includes('1080')) return '1080';
@@ -401,7 +401,7 @@ export default async function handler(req: any, res: any) {
       throw new Error(lastMsg ? `Server 1 tidak menghasilkan unduhan (${lastMsg}).` : 'Server 1 tidak menghasilkan unduhan.');
     };
 
-    // Server 2 handler (SaveTube VIP Multi-CDN YouTube Engine)
+    // Server 2 handler (Keyless Multi-Engine 4K/2K/1080p/MP3 YouTube Engine)
     const tryServer2 = async () => {
       const resolved = await resolveYouTubeServer2(
         url,
@@ -413,10 +413,18 @@ export default async function handler(req: any, res: any) {
         success: true,
         id: null,
         downloadUrl: resolved.downloadUrl,
+        ...(resolved.extension ? { extension: resolved.extension } : {}),
         format: normalizedFormat,
         text: `Siap diunduh (${resolved.quality || normalizedFormat} via Server 2)!`
       };
     };
+
+    const allowsS1ResolutionFallback =
+      normalizedFormat === '720' ||
+      normalizedFormat === '480' ||
+      normalizedFormat === '360' ||
+      normalizedFormat === 'mp3' ||
+      normalizedFormat === 'original';
 
     if (serverMode === 'server1') {
       try {
@@ -436,27 +444,24 @@ export default async function handler(req: any, res: any) {
         res.json(await tryServer2());
         return;
       } catch (err2) {
-        console.warn('[api/start-job] YouTube Server 2 unavailable, failing over flexibly to Server 1:', err2);
-        try {
-          res.json(await tryServer1());
-          return;
-        } catch (err1) {
-          console.warn('[api/start-job] YouTube Server 1 failover failed:', err1);
+        if (allowsS1ResolutionFallback) {
+          console.warn('[api/start-job] YouTube Server 2 unavailable, failing over flexibly to Server 1:', err2);
+          try {
+            res.json(await tryServer1());
+            return;
+          } catch (err1) {
+            console.warn('[api/start-job] YouTube Server 1 failover failed:', err1);
+          }
         }
       }
     } else {
-      // Auto mode: Prioritize Server 2 for high-res, Server 2 formats, OR when Server 1 key is known limited
-      const isHighRes =
-        normalizedFormat === '2160' ||
-        normalizedFormat === '1440' ||
-        normalizedFormat === '1080' ||
-        String(formatId || '').startsWith('yt-s2-') ||
-        isNeoxrKeyKnownLimited(apiKey);
-      if (isHighRes) {
-        try {
-          res.json(await tryServer2());
-          return;
-        } catch (err2) {
+      // Auto mode: Prioritize Server 2 for ALL resolutions (authentic 4K/2K/1080p/720p/480p/360p/MP3);
+      // fail over to Server 1 ONLY when requested resolution <= 720p, MP3, or Original (never silently downgrade 4K/2K/1080p to 720p!)
+      try {
+        res.json(await tryServer2());
+        return;
+      } catch (err2) {
+        if (allowsS1ResolutionFallback && !isNeoxrKeyKnownLimited(apiKey)) {
           console.warn('[api/start-job] Server 2 failed, falling back to Server 1:', err2);
           try {
             res.json(await tryServer1());
@@ -464,19 +469,8 @@ export default async function handler(req: any, res: any) {
           } catch (err1) {
             console.warn('[api/start-job] Server 1 also failed:', err1);
           }
-        }
-      } else {
-        try {
-          res.json(await tryServer1());
-          return;
-        } catch (err1) {
-          console.warn('[api/start-job] Server 1 failed, fallback to Server 2:', err1);
-          try {
-            res.json(await tryServer2());
-            return;
-          } catch (err2) {
-            console.warn('[api/start-job] Server 2 failed:', err2);
-          }
+        } else {
+          console.warn('[api/start-job] Server 2 failed for requested high-res YouTube format:', err2);
         }
       }
     }
