@@ -1,3 +1,4 @@
+import { applySafeCorsHeaders } from '../src/services/security.ts';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -161,9 +162,7 @@ async function adaptVerticalBannerToHorizontal(
 }
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  applySafeCorsHeaders(req, res, 'GET, POST, OPTIONS', 'Content-Type');
 
   if (req.method === 'OPTIONS') {
     res.status(200).end();

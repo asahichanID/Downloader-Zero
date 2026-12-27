@@ -1,6 +1,8 @@
+import { applySafeCorsHeaders, applyPrivateNoStoreHeaders } from '../src/services/security.ts';
+
 export default function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  applySafeCorsHeaders(req, res, 'GET, OPTIONS', 'Content-Type');
+  applyPrivateNoStoreHeaders(res);
   res.setHeader('Content-Type', 'application/json');
 
   if (req.method === 'OPTIONS') {

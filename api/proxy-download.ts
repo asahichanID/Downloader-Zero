@@ -8,7 +8,15 @@ import NodeID3 from 'node-id3';
 import ffmpegStaticPath from 'ffmpeg-static';
 import { extractMedia, detectPlatform, resolveTikTokDownload, collectTikTokCandidateUrls, resolveYouTubeServer2, resolveSpotifyFullAudioServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, resolveTeraboxServer2, isNeoxrKeyKnownLimited } from './_utils/scraper.ts';
 import { getTikTokCdnCookieForUrl } from '../src/services/server2/tiktok-s2.ts';
-import { isSafePublicUrl, sanitizeFilename } from '../src/services/security.ts';
+import {
+  isSafePublicUrl,
+  sanitizeFilename,
+  applySafeCorsHeaders,
+  applyPrivateNoStoreHeaders,
+  isDangerousFileExtension,
+  isDangerousContentType,
+  detectMalwareSignature
+} from '../src/services/security.ts';
 import { inspectMp4HeaderBytes, inspectTailMoovBytes } from '../src/utils/mp4Compat.ts';
 
 dns.setDefaultResultOrder?.('ipv4first');
@@ -610,8 +618,9 @@ async function ensureCompatibleMp4(inputBuffer: Buffer, targetShortSide: number 
 }
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  applySafeCorsHeaders(req, res, 'GET, OPTIONS');
+  applyPrivateNoStoreHeaders(res);
+  res.setHeader('X-Download-Options', 'noopen');
 
   if (req.method === 'OPTIONS') {
     res.status(200).end();
@@ -676,6 +685,13 @@ export default async function handler(req: any, res: any) {
     }
 
     const rawFilename = query.filename || req.query?.filename || 'DownloaderZero_Media.mp4';
+    if (isDangerousFileExtension(rawFilename)) {
+      res.status(403).json({
+        success: false,
+        error: 'Berkas diblokir: jenis file eksekutabel atau skrip berisiko tidak diizinkan.'
+      });
+      return;
+    }
     const sanitizedFilename = sanitizeFilename(rawFilename, 'DownloaderZero_Media.mp4');
     const platform = ((query.platform || req.query?.platform || '') as string).toLowerCase();
     const sourceUrl = (query.sourceUrl || req.query?.sourceUrl || '') as string;
@@ -1014,7 +1030,7 @@ export default async function handler(req: any, res: any) {
           ? `inline; filename="${sanitizedFilename}"`
           : `attachment; filename="${sanitizedFilename}"; filename*=UTF-8''${encodeURIComponent(sanitizedFilename)}`
       );
-      res.setHeader('Access-Control-Allow-Origin', '*');
+      applySafeCorsHeaders(req, res, 'GET, OPTIONS');
       res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length, Content-Type, Content-Range, Accept-Ranges, X-Process-Id, X-Cache-Lifetime, X-Audio-Bitrate');
       res.setHeader('Cache-Control', isInline ? 'private, max-age=300' : 'no-store, no-cache, must-revalidate, private');
       res.setHeader('X-Process-Id', processKey);
@@ -1114,6 +1130,28 @@ export default async function handler(req: any, res: any) {
             'Referer': 'https://www.tiktok.com/',
             'Origin': 'https://www.tiktok.com',
             'Cookie': ttCookie
+          }
+        });
+      }
+
+      const envTeraboxCookie = (() => {
+        const full = (process.env.TERABOX_COOKIE || '').trim();
+        if (full) return full;
+        const ndus = (process.env.TERABOX_NDUS || '').trim();
+        return ndus ? (ndus.includes('=') ? ndus : `ndus=${ndus}`) : '';
+      })();
+      if (
+        envTeraboxCookie &&
+        /(terabox|1024tera|4funbox|nephobox|freeterabox|momerybox)/i.test(candidateUrl)
+      ) {
+        configs.push({
+          idx: 7,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+            'Accept': '*/*',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Referer': ref || 'https://www.1024terabox.com/',
+            'Cookie': envTeraboxCookie
           }
         });
       }
@@ -1306,7 +1344,7 @@ export default async function handler(req: any, res: any) {
           ? `inline; filename="${sanitizedFilename}"`
           : `attachment; filename="${sanitizedFilename}"; filename*=UTF-8''${encodeURIComponent(sanitizedFilename)}`
       );
-      res.setHeader('Access-Control-Allow-Origin', '*');
+      applySafeCorsHeaders(req, res, 'GET, OPTIONS');
       res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length, Content-Type, Content-Range, Accept-Ranges, X-Resolved-Resolution');
       res.setHeader('Cache-Control', isInline ? 'private, max-age=300' : 'no-store, no-cache, must-revalidate, private');
       res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -2001,6 +2039,25 @@ export default async function handler(req: any, res: any) {
     }
 
     const rawContentType = remoteRes.headers.get('content-type') || '';
+
+    // Anti-malware MIME & binary signature inspection before relaying any bytes to the client
+    if (isDangerousContentType(rawContentType)) {
+      try { await reader.cancel(); } catch {}
+      res.status(403).json({
+        success: false,
+        error: 'Berkas diblokir: tipe konten eksekutabel atau skrip berbahaya tidak diizinkan.'
+      });
+      return;
+    }
+    const sigCheck = detectMalwareSignature(firstChunk, sanitizedFilename);
+    if (sigCheck.blocked) {
+      try { await reader.cancel(); } catch {}
+      res.status(403).json({
+        success: false,
+        error: sigCheck.reason || 'Berkas diblokir oleh sistem perlindungan keamanan.'
+      });
+      return;
+    }
     const wantsMp3Output =
       sanitizedFilename.toLowerCase().endsWith('.mp3') ||
       String(query.ext || req.query?.ext || '').toLowerCase() === 'mp3' ||
@@ -2199,7 +2256,7 @@ export default async function handler(req: any, res: any) {
               ? `inline; filename="${sanitizedFilename}"`
               : `attachment; filename="${sanitizedFilename}"; filename*=UTF-8''${encodeURIComponent(sanitizedFilename)}`
           );
-          res.setHeader('Access-Control-Allow-Origin', '*');
+          applySafeCorsHeaders(req, res, 'GET, OPTIONS');
           res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length, Content-Type, Content-Range, Accept-Ranges, X-Audio-Bitrate');
           res.setHeader('Cache-Control', isInline ? 'private, max-age=300' : 'no-store, no-cache, must-revalidate, private');
           res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -2270,7 +2327,7 @@ export default async function handler(req: any, res: any) {
           ? `inline; filename="${sanitizedFilename}"`
           : `attachment; filename="${sanitizedFilename}"; filename*=UTF-8''${encodeURIComponent(sanitizedFilename)}`
       );
-      res.setHeader('Access-Control-Allow-Origin', '*');
+      applySafeCorsHeaders(req, res, 'GET, OPTIONS');
       res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length, Content-Type, Content-Range, Accept-Ranges, X-Audio-Bitrate');
       res.setHeader('Cache-Control', isInline ? 'private, max-age=300' : 'no-store, no-cache, must-revalidate, private');
       res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -2554,7 +2611,7 @@ export default async function handler(req: any, res: any) {
         ? `inline; filename="${sanitizedFilename}"`
         : `attachment; filename="${sanitizedFilename}"; filename*=UTF-8''${encodeURIComponent(sanitizedFilename)}`
     );
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    applySafeCorsHeaders(req, res, 'GET, OPTIONS');
     res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length, Content-Type, Content-Range, Accept-Ranges');
     res.setHeader('Cache-Control', isInline ? 'private, max-age=300, no-transform' : 'no-store, no-cache, must-revalidate, private, no-transform');
     res.setHeader('X-Accel-Buffering', 'no');

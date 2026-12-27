@@ -35,6 +35,7 @@ import {
   type Unsubscribe
 } from 'firebase/firestore';
 import type { PlatformType } from '../types/index.ts';
+import { sanitizePublicLogUrl } from './security.ts';
 
 export const TARGET_WEB_DOMAIN = 'https://downloader-zero.vercel.app/';
 const FIREBASE_PROJECT_ID = 'viewing-and-download';
@@ -315,7 +316,8 @@ function readCookie(name: string): string | null {
 function writeCookie(name: string, value: string) {
   if (typeof document === 'undefined') return;
   try {
-    document.cookie = `${name}=${encodeURIComponent(value)}; max-age=31536000; path=/; SameSite=Lax`;
+    const secureFlag = typeof window !== 'undefined' && window.location?.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `${name}=${encodeURIComponent(value)}; max-age=31536000; path=/; SameSite=Lax${secureFlag}`;
   } catch {}
 }
 
@@ -354,6 +356,14 @@ function getCanvasSignature(): string {
 function generateFirestoreId(): string {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
   let out = '';
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(20);
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < 20; i++) {
+      out += chars.charAt(bytes[i] % chars.length);
+    }
+    return out;
+  }
   for (let i = 0; i < 20; i++) {
     out += chars.charAt(Math.floor(Math.random() * chars.length));
   }
@@ -1077,16 +1087,17 @@ export interface LogDownloadActivityInput {
 export async function logDownloadActivity(input: LogDownloadActivityInput): Promise<void> {
   if (typeof window === 'undefined') return;
   try {
-    const visitorId = getStableVisitorId().slice(0, 64);
-    const cleanPlatform = String(input.platform || 'unknown').trim().slice(0, 30) || 'unknown';
-    const cleanUrl = String(input.url || '-').trim().slice(0, 1000) || '-';
-    const cleanResolution = String(input.resolution || '-').trim().slice(0, 80) || '-';
+    const rawVisitorId = getStableVisitorId().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+    const visitorId = rawVisitorId || 'fp_unknown';
+    const cleanPlatform = String(input.platform || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '').trim().slice(0, 30) || 'unknown';
+    const cleanUrl = sanitizePublicLogUrl(input.url);
+    const cleanResolution = String(input.resolution || '-').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 80) || '-';
     const cleanStatus: 'berhasil' | 'gagal' = input.status === 'berhasil' ? 'berhasil' : 'gagal';
     const cleanMediaType =
       input.mediaType === 'audio' || input.mediaType === 'photos' || input.mediaType === 'file'
         ? input.mediaType
         : 'video';
-    const cleanTitle = String(input.title || '').trim().slice(0, 200);
+    const cleanTitle = String(input.title || '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 200);
 
     if (db) {
       try {

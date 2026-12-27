@@ -25,6 +25,11 @@ import {
   createRateLimiter,
   antiPrototypePollution,
   applySecurityHeaders,
+  applySafeCorsHeaders,
+  applyPrivateNoStoreHeaders,
+  isDangerousFileExtension,
+  isDangerousContentType,
+  detectMalwareSignature,
   sanitizeFilename,
   sanitizeJobId
 } from './src/services/security.ts';
@@ -74,6 +79,12 @@ async function startServer() {
   app.disable('x-powered-by');
   app.use(applySecurityHeaders);
   app.use(antiPrototypePollution);
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (!req.path.startsWith('/adapt-banner')) {
+      applyPrivateNoStoreHeaders(res);
+    }
+    next();
+  });
 
   // 2. Anti-DoS Payload Limiting (128KB max) & JSON Parse Error Interceptor
   app.use(express.json({ limit: '128kb' }));
@@ -200,6 +211,28 @@ async function startServer() {
           'Referer': 'https://www.tiktok.com/',
           'Origin': 'https://www.tiktok.com',
           'Cookie': ttCookie
+        }
+      });
+    }
+
+    const envTeraboxCookie = (() => {
+      const full = (process.env.TERABOX_COOKIE || '').trim();
+      if (full) return full;
+      const ndus = (process.env.TERABOX_NDUS || '').trim();
+      return ndus ? (ndus.includes('=') ? ndus : `ndus=${ndus}`) : '';
+    })();
+    if (
+      envTeraboxCookie &&
+      /(terabox|1024tera|4funbox|nephobox|freeterabox|momerybox)/i.test(candidateUrl)
+    ) {
+      configs.push({
+        idx: 7,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+          'Accept': '*/*',
+          'Accept-Language': 'en-US,en;q=0.9',
+          'Referer': ref || 'https://www.1024terabox.com/',
+          'Cookie': envTeraboxCookie
         }
       });
     }
@@ -1985,7 +2018,7 @@ async function startServer() {
       res.setHeader('Content-Type', 'video/mp4');
       res.setHeader('Content-Length', outputBuffer.length);
       res.setHeader('Cache-Control', 'public, max-age=600');
-      res.setHeader('Access-Control-Allow-Origin', '*');
+      applySafeCorsHeaders(req, res, 'GET, POST, OPTIONS');
       res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Type, X-Banner-Adapted, X-Banner-Dimensions');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('X-Banner-Adapted', 'horizontal');
@@ -2075,6 +2108,13 @@ async function startServer() {
       }
 
       const rawFilename = (req.query.filename as string) || 'DownloaderZero_Media.mp4';
+      if (isDangerousFileExtension(rawFilename)) {
+        res.status(403).json({
+          success: false,
+          error: 'Berkas diblokir: jenis file eksekutabel atau skrip berisiko tidak diizinkan.'
+        });
+        return;
+      }
       const sanitizedFilename = sanitizeFilename(rawFilename, 'DownloaderZero_Media.mp4');
       const platform = ((req.query.platform as string) || '').toLowerCase();
       const sourceUrl = (req.query.sourceUrl as string) || '';
@@ -2384,8 +2424,9 @@ async function startServer() {
             ? `inline; filename="${sanitizedFilename}"`
             : `attachment; filename="${sanitizedFilename}"; filename*=UTF-8''${encodeURIComponent(sanitizedFilename)}`
         );
-        res.setHeader('Access-Control-Allow-Origin', '*');
+        applySafeCorsHeaders(req, res, 'GET, OPTIONS');
         res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length, Content-Type, Content-Range, Accept-Ranges, X-Process-Id, X-Cache-Lifetime, X-Audio-Bitrate');
+        res.setHeader('X-Download-Options', 'noopen');
         res.setHeader('Cache-Control', isInline ? 'private, max-age=300' : 'no-store, no-cache, must-revalidate, private');
         res.setHeader('X-Process-Id', processKey);
         res.setHeader('X-Cache-Lifetime', '15s');
@@ -2445,8 +2486,9 @@ async function startServer() {
             ? `inline; filename="${sanitizedFilename}"`
             : `attachment; filename="${sanitizedFilename}"; filename*=UTF-8''${encodeURIComponent(sanitizedFilename)}`
         );
-        res.setHeader('Access-Control-Allow-Origin', '*');
+        applySafeCorsHeaders(req, res, 'GET, OPTIONS');
         res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length, Content-Type, Content-Range, Accept-Ranges, X-Audio-Bitrate');
+        res.setHeader('X-Download-Options', 'noopen');
         res.setHeader('Cache-Control', isInline ? 'private, max-age=300' : 'no-store, no-cache, must-revalidate, private');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('X-Audio-Bitrate', resolvedTargetBitrate);
@@ -2508,8 +2550,9 @@ async function startServer() {
             ? `inline; filename="${sanitizedFilename}"`
             : `attachment; filename="${sanitizedFilename}"; filename*=UTF-8''${encodeURIComponent(sanitizedFilename)}`
         );
-        res.setHeader('Access-Control-Allow-Origin', '*');
+        applySafeCorsHeaders(req, res, 'GET, OPTIONS');
         res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length, Content-Type, Content-Range, Accept-Ranges, X-Resolved-Resolution');
+        res.setHeader('X-Download-Options', 'noopen');
         res.setHeader('Cache-Control', isInline ? 'private, max-age=300' : 'no-store, no-cache, must-revalidate, private');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         if (resolvedShortSide) {
@@ -3204,6 +3247,25 @@ async function startServer() {
 
       const rawContentType = response.headers.get('content-type') || '';
 
+      // Anti-malware MIME & binary signature inspection before relaying any bytes to the client
+      if (isDangerousContentType(rawContentType)) {
+        try { await reader.cancel(); } catch {}
+        res.status(403).json({
+          success: false,
+          error: 'Berkas diblokir: tipe konten eksekutabel atau skrip berbahaya tidak diizinkan.'
+        });
+        return;
+      }
+      const sigCheck = detectMalwareSignature(firstChunk, sanitizedFilename);
+      if (sigCheck.blocked) {
+        try { await reader.cancel(); } catch {}
+        res.status(403).json({
+          success: false,
+          error: sigCheck.reason || 'Berkas diblokir oleh sistem perlindungan keamanan.'
+        });
+        return;
+      }
+
       // Handle HLS (.m3u8) playlists (e.g. native keyless TeraBox video streams) by fetching TS segments & remuxing to seekable MP4/MP3
       const firstChunkText = Buffer.from(firstChunk.subarray(0, 64)).toString('utf8').replace(/^\uFEFF/, '').trim();
       const isHlsPlaylist =
@@ -3762,11 +3824,12 @@ async function startServer() {
           ? `inline; filename="${sanitizedFilename}"`
           : `attachment; filename="${sanitizedFilename}"; filename*=UTF-8''${encodeURIComponent(sanitizedFilename)}`
       );
-      res.setHeader('Access-Control-Allow-Origin', '*');
+      applySafeCorsHeaders(req, res, 'GET, OPTIONS');
       res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length, Content-Type, Content-Range, Accept-Ranges');
       res.setHeader('Cache-Control', isInline ? 'private, max-age=300, no-transform' : 'no-store, no-cache, must-revalidate, private, no-transform');
       res.setHeader('X-Accel-Buffering', 'no');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Download-Options', 'noopen');
       res.flushHeaders?.();
 
       const waitForDrain = () =>

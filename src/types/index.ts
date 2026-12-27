@@ -51,6 +51,7 @@ export interface PhotoResolutionVariant {
 export interface TeraboxFile {
   id: string;
   filename: string;
+  folderPath?: string;
   size?: string;
   sizeBytes?: number;
   extension: string;

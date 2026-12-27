@@ -1,5 +1,5 @@
 import { detectPlatform, extractMedia, resolveTikTokDownload, resolveYouTubeServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, isNeoxrKeyKnownLimited } from './_utils/scraper.ts';
-import { isSafePublicUrl } from '../src/services/security.ts';
+import { isSafePublicUrl, applySafeCorsHeaders, applyPrivateNoStoreHeaders } from '../src/services/security.ts';
 
 function normalizeLoaderFormat(raw: string | undefined): string {
   if (!raw) return '1080';
@@ -18,9 +18,8 @@ function normalizeLoaderFormat(raw: string | undefined): string {
 }
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  applySafeCorsHeaders(req, res, 'POST, OPTIONS', 'Content-Type');
+  applyPrivateNoStoreHeaders(res);
 
   if (req.method === 'OPTIONS') {
     res.status(200).end();

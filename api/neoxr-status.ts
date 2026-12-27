@@ -1,9 +1,9 @@
 import { checkNeoxrApiKeyStatus } from './_utils/scraper.ts';
+import { applySafeCorsHeaders, applyPrivateNoStoreHeaders } from '../src/services/security.ts';
 
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  applySafeCorsHeaders(req, res, 'GET, POST, OPTIONS', 'Content-Type');
+  applyPrivateNoStoreHeaders(res);
   res.setHeader('Content-Type', 'application/json');
 
   if (req.method === 'OPTIONS') {

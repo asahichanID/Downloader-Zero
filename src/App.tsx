@@ -75,7 +75,8 @@ import type {
   SongInfo,
   UiMode,
   ClipboardPermissionStatus,
-  NotificationPermissionStatus
+  NotificationPermissionStatus,
+  TeraboxFile
 } from './types/index.ts';
 
 async function withDownloadWebLock<T>(task: () => Promise<T>): Promise<T> {
@@ -171,6 +172,7 @@ export default function App() {
   const [selectedSpotifyTrackId, setSelectedSpotifyTrackId] = useState<string | null>(() => initialSnap?.selectedSpotifyTrackId ?? null);
   const [spotifyPlayTrigger, setSpotifyPlayTrigger] = useState<number>(0);
   const [spotifyTrackStatuses, setSpotifyTrackStatuses] = useState<Record<string, 'downloading' | 'done' | 'error'>>({});
+  const [teraboxFileStatuses, setTeraboxFileStatuses] = useState<Record<string, 'downloading' | 'done' | 'error'>>({});
   const [photoDownloadStatuses, setPhotoDownloadStatuses] = useState<Record<number, 'downloading' | 'done' | 'error'>>({});
 
   // Instant Download setting & in-place modal workflow states
@@ -1344,8 +1346,10 @@ export default function App() {
     if (meta.platform === 'terabox') {
       const firstId = meta.files?.[0]?.id || meta.id;
       setSelectedTeraboxFileIds(firstId ? [firstId] : []);
+      setTeraboxFileStatuses({});
     } else {
       setSelectedTeraboxFileIds([]);
+      setTeraboxFileStatuses({});
     }
     if (meta.platform === 'spotify' && meta.tracks && meta.tracks.length > 0) {
       setSelectedSpotifyTrackId(meta.tracks[0].id);
@@ -2348,17 +2352,257 @@ export default function App() {
     }
   };
 
-  // Toggle TeraBox file selection (minimum 1 kept selected, maximum 2 files allowed)
+  // Toggle TeraBox file selection (unlimited files, can uncheck down to 0)
   const handleToggleTeraboxFile = (fileId: string) => {
-    setSelectedTeraboxFileIds((prev) => {
-      if (prev.includes(fileId)) {
-        if (prev.length === 1) return prev;
-        return prev.filter((id) => id !== fileId);
+    setSelectedTeraboxFileIds((prev) =>
+      prev.includes(fileId) ? prev.filter((id) => id !== fileId) : [...prev, fileId]
+    );
+  };
+
+  // Toggle select all / clear all TeraBox files
+  const handleToggleAllTeraboxFiles = () => {
+    const allFiles = preparedDownload?.media?.files || [];
+    if (allFiles.length === 0) return;
+    setSelectedTeraboxFileIds((prev) =>
+      prev.length === allFiles.length ? [] : allFiles.map((f) => f.id)
+    );
+  };
+
+  // Helper to download a list of TeraBox files individually (used by "Unduh File (N)" button)
+  const runTeraboxFilesDownload = async (filesToDownload: TeraboxFile[]) => {
+    if (!preparedDownload || filesToDownload.length === 0 || activeDownloadInFlightRef.current) return;
+    const { media } = preparedDownload;
+    activeDownloadInFlightRef.current = true;
+    setErrorMessage(null);
+    setBerandaStage('downloading');
+    setDownloadProgress(8);
+    resetProgressNotificationThrottle();
+
+    await withDownloadWebLock(async () => {
+      try {
+        let totalTbBytes = 0;
+
+        for (let i = 0; i < filesToDownload.length; i++) {
+          const tbFile = filesToDownload[i];
+          const sliceStart = Math.round((i / filesToDownload.length) * 80) + 10;
+          const sliceEnd = Math.round(((i + 1) / filesToDownload.length) * 80) + 10;
+          setDownloadProgress(sliceStart);
+          setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'downloading' }));
+          const initTbStatus =
+            filesToDownload.length > 1
+              ? `Mengunduh file ${i + 1} dari ${filesToDownload.length}: ${tbFile.filename}...`
+              : `Mengunduh ${tbFile.filename}...`;
+          setDownloadStatusText(initTbStatus);
+          showDownloadProgressNotification({
+            title: tbFile.filename,
+            progress: sliceStart,
+            statusText: initTbStatus,
+            phase: 'downloading',
+            autoEnabled: autoNotificationRef.current
+          });
+
+          const safeName = tbFile.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+          const filename = safeName.startsWith('DownloaderZero_') ? safeName : `DownloaderZero_${safeName}`;
+          const downloadHref = buildProxyHref(tbFile.url, filename, media, false);
+
+          let tbPct = sliceStart;
+          let tbStatus = initTbStatus;
+          const tbBlob = await fetchVerifiedMediaBlob(downloadHref, tbFile.extension || 'mp4', {
+            startPct: sliceStart,
+            endPct: sliceEnd,
+            onProgress: (pct) => {
+              tbPct = pct;
+              setDownloadProgress(pct);
+              showDownloadProgressNotification({
+                title: tbFile.filename,
+                progress: pct,
+                statusText: tbStatus,
+                phase: 'downloading',
+                autoEnabled: autoNotificationRef.current
+              });
+            },
+            onStatusText: (text) => {
+              tbStatus = text;
+              setDownloadStatusText(text);
+              showDownloadProgressNotification({
+                title: tbFile.filename,
+                progress: tbPct,
+                statusText: text,
+                phase: 'downloading',
+                autoEnabled: autoNotificationRef.current
+              });
+            }
+          });
+
+          totalTbBytes += tbBlob.size;
+          if (i > 0) {
+            await new Promise((r) => setTimeout(r, 350));
+          }
+
+          triggerBlobDownload(tbBlob, filename);
+          setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'done' }));
+
+          const historyMediaType = tbFile.mediaType === 'audio' ? 'audio' : tbFile.mediaType === 'photos' ? 'photos' : 'video';
+          await saveDownloadedMedia({
+            sourceUrl: media.url,
+            platform: 'terabox',
+            title: tbFile.filename,
+            author: media.author || 'TeraBox Cloud',
+            thumbnail: tbFile.thumbnail || media.thumbnail || '',
+            duration: tbFile.duration || 0,
+            durationFormatted: tbFile.durationFormatted || '',
+            quality: tbFile.size || 'Original',
+            resolution: tbFile.extension.toUpperCase(),
+            mediaType: historyMediaType,
+            extension: (tbFile.extension as any) || 'mp4',
+            filename,
+            filesize: formatBytes(tbBlob.size),
+            filesizeBytes: tbBlob.size,
+            downloadUrl: tbFile.url,
+            blob: tbBlob
+          }).catch(() => {});
+        }
+
+        await loadHistory();
+        void logDownloadActivity({
+          platform: 'terabox',
+          url: media.url,
+          resolution: filesToDownload.map((f) => f.extension.toUpperCase()).slice(0, 5).join(', ') || 'File',
+          status: 'berhasil',
+          mediaType: filesToDownload[0]?.mediaType || 'file',
+          title: filesToDownload.map((f) => f.filename).join(', ')
+        });
+        setDownloadProgress(100);
+        setDownloadStatusText('Unduhan selesai!');
+        setCompletedLabel(
+          filesToDownload.length > 1
+            ? `${filesToDownload.length} File Terunduh!`
+            : filesToDownload[0].mediaType === 'video'
+              ? 'Video Terunduh!'
+              : 'File Terunduh!'
+        );
+        setBerandaStage('completed');
+        await showDownloadResultNotification({
+          title: filesToDownload.length > 1 ? `${filesToDownload.length} File TeraBox` : filesToDownload[0].filename,
+          subtitle: formatBytes(totalTbBytes),
+          success: true,
+          autoEnabled: autoNotificationRef.current
+        });
+      } catch (err: any) {
+        console.error('[TeraBox] Selected files download error:', err);
+        setBerandaStage('preview');
+        setDownloadProgress(0);
+        setDownloadStatusText('');
+        setErrorMessage(err?.message || 'Gagal mengunduh berkas TeraBox.');
+        await showDownloadResultNotification({
+          title: filesToDownload.length > 1 ? `${filesToDownload.length} File TeraBox` : filesToDownload[0].filename,
+          subtitle: err?.message || 'Gagal mengunduh berkas TeraBox.',
+          success: false,
+          autoEnabled: autoNotificationRef.current
+        });
+      } finally {
+        activeDownloadInFlightRef.current = false;
       }
-      if (prev.length >= 2) {
-        return [prev[1], fileId];
+    });
+  };
+
+  // Download only the checked TeraBox files via secondary "Unduh File (N)" button
+  const handleDownloadSelectedTeraboxFiles = async () => {
+    if (!preparedDownload || preparedDownload.media.platform !== 'terabox') return;
+    const allFiles = preparedDownload.media.files || [];
+    const chosenFiles = allFiles.filter((f) => selectedTeraboxFileIds.includes(f.id));
+    if (chosenFiles.length === 0) return;
+    await runTeraboxFilesDownload(chosenFiles);
+  };
+
+  // Download 1 individual TeraBox file from its row download button (stays in preview)
+  const handleDownloadSingleTeraboxFile = async (tbFile: TeraboxFile) => {
+    if (!preparedDownload || activeDownloadInFlightRef.current) return;
+    activeDownloadInFlightRef.current = true;
+    const { media } = preparedDownload;
+
+    setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'downloading' }));
+    setErrorMessage(null);
+    resetProgressNotificationThrottle();
+    showDownloadProgressNotification({
+      title: tbFile.filename,
+      progress: 12,
+      statusText: `Mengunduh ${tbFile.filename}...`,
+      phase: 'downloading',
+      autoEnabled: autoNotificationRef.current
+    });
+
+    await withDownloadWebLock(async () => {
+      try {
+        const safeName = tbFile.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const filename = safeName.startsWith('DownloaderZero_') ? safeName : `DownloaderZero_${safeName}`;
+        const downloadHref = buildProxyHref(tbFile.url, filename, media, false);
+
+        const tbBlob = await fetchVerifiedMediaBlob(downloadHref, tbFile.extension || 'mp4', {
+          startPct: 12,
+          endPct: 98,
+          onProgress: (pct) => {
+            showDownloadProgressNotification({
+              title: tbFile.filename,
+              progress: pct,
+              phase: 'downloading',
+              autoEnabled: autoNotificationRef.current
+            });
+          }
+        });
+
+        triggerBlobDownload(tbBlob, filename);
+        setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'done' }));
+
+        const historyMediaType = tbFile.mediaType === 'audio' ? 'audio' : tbFile.mediaType === 'photos' ? 'photos' : 'video';
+        await saveDownloadedMedia({
+          sourceUrl: media.url,
+          platform: 'terabox',
+          title: tbFile.filename,
+          author: media.author || 'TeraBox Cloud',
+          thumbnail: tbFile.thumbnail || media.thumbnail || '',
+          duration: tbFile.duration || 0,
+          durationFormatted: tbFile.durationFormatted || '',
+          quality: tbFile.size || 'Original',
+          resolution: tbFile.extension.toUpperCase(),
+          mediaType: historyMediaType,
+          extension: (tbFile.extension as any) || 'mp4',
+          filename,
+          filesize: formatBytes(tbBlob.size),
+          filesizeBytes: tbBlob.size,
+          downloadUrl: tbFile.url,
+          blob: tbBlob
+        }).catch(() => {});
+
+        await loadHistory();
+        void logDownloadActivity({
+          platform: 'terabox',
+          url: media.url,
+          resolution: tbFile.extension.toUpperCase() || 'File',
+          status: 'berhasil',
+          mediaType: tbFile.mediaType || 'file',
+          title: tbFile.filename
+        });
+
+        await showDownloadResultNotification({
+          title: tbFile.filename,
+          subtitle: formatBytes(tbBlob.size),
+          success: true,
+          autoEnabled: autoNotificationRef.current
+        });
+      } catch (err: any) {
+        console.warn('[TeraBox] Single file download error:', err);
+        setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'error' }));
+        setErrorMessage(err?.message || `Gagal mengunduh "${tbFile.filename}".`);
+        await showDownloadResultNotification({
+          title: tbFile.filename,
+          subtitle: err?.message || `Gagal mengunduh "${tbFile.filename}".`,
+          success: false,
+          autoEnabled: autoNotificationRef.current
+        });
+      } finally {
+        activeDownloadInFlightRef.current = false;
       }
-      return [...prev, fileId];
     });
   };
 
@@ -3076,7 +3320,7 @@ export default function App() {
 
     await withDownloadWebLock(async () => {
       try {
-        // CASE A: TeraBox (1 or 2 selected files — verified binary download without .html or opening server link)
+        // CASE A: TeraBox primary button (downloads ALL files as 1 ZIP when multiple exist, or 1 file directly)
         if (media.platform === 'terabox') {
           const allFiles = media.files && media.files.length > 0
             ? media.files
@@ -3093,23 +3337,15 @@ export default function App() {
                 mediaType: targetFormat.type === 'audio' ? 'audio' as const : targetFormat.type === 'photos' ? 'photos' as const : 'video' as const
               }];
 
-          const chosenFiles = allFiles.filter((f) => selectedTeraboxFileIds.includes(f.id));
-          const filesToDownload = chosenFiles.length > 0 ? chosenFiles : [allFiles[0]];
-          let totalTbBytes = 0;
-
-          for (let i = 0; i < filesToDownload.length; i++) {
-            const tbFile = filesToDownload[i];
-            const sliceStart = Math.round((i / filesToDownload.length) * 80) + 10;
-            const sliceEnd = Math.round(((i + 1) / filesToDownload.length) * 80) + 10;
-            setDownloadProgress(sliceStart);
-            const initTbStatus =
-              filesToDownload.length > 1
-                ? `Mengunduh file ${i + 1} dari ${filesToDownload.length}: ${tbFile.filename}...`
-                : `Mengunduh ${tbFile.filename}...`;
+          if (allFiles.length === 1) {
+            const tbFile = allFiles[0];
+            setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'downloading' }));
+            setDownloadProgress(10);
+            const initTbStatus = `Mengunduh ${tbFile.filename}...`;
             setDownloadStatusText(initTbStatus);
             showDownloadProgressNotification({
               title: tbFile.filename,
-              progress: sliceStart,
+              progress: 10,
               statusText: initTbStatus,
               phase: 'downloading',
               autoEnabled: autoNotificationRef.current
@@ -3119,11 +3355,11 @@ export default function App() {
             const filename = safeName.startsWith('DownloaderZero_') ? safeName : `DownloaderZero_${safeName}`;
             const downloadHref = buildProxyHref(tbFile.url, filename, media, false);
 
-            let tbPct = sliceStart;
+            let tbPct = 10;
             let tbStatus = initTbStatus;
             const tbBlob = await fetchVerifiedMediaBlob(downloadHref, tbFile.extension || 'mp4', {
-              startPct: sliceStart,
-              endPct: sliceEnd,
+              startPct: 10,
+              endPct: 95,
               onProgress: (pct) => {
                 tbPct = pct;
                 setDownloadProgress(pct);
@@ -3148,12 +3384,8 @@ export default function App() {
               }
             });
 
-            totalTbBytes += tbBlob.size;
-            if (i > 0) {
-              await new Promise((r) => setTimeout(r, 350));
-            }
-
             triggerBlobDownload(tbBlob, filename);
+            setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'done' }));
 
             const historyMediaType = tbFile.mediaType === 'audio' ? 'audio' : tbFile.mediaType === 'photos' ? 'photos' : 'video';
             await saveDownloadedMedia({
@@ -3174,30 +3406,142 @@ export default function App() {
               downloadUrl: tbFile.url,
               blob: tbBlob
             }).catch(() => {});
+
+            await loadHistory();
+            void logDownloadActivity({
+              platform: 'terabox',
+              url: media.url,
+              resolution: tbFile.extension.toUpperCase() || targetFormat.resolution || 'File',
+              status: 'berhasil',
+              mediaType: tbFile.mediaType || 'file',
+              title: tbFile.filename
+            });
+            setDownloadProgress(100);
+            setDownloadStatusText('Unduhan selesai!');
+            setCompletedLabel(tbFile.mediaType === 'video' ? 'Video Terunduh!' : 'File Terunduh!');
+            setBerandaStage('completed');
+            await showDownloadResultNotification({
+              title: tbFile.filename,
+              subtitle: formatBytes(tbBlob.size),
+              success: true,
+              autoEnabled: autoNotificationRef.current
+            });
+            return;
           }
+
+          // Multiple files: download ALL files into 1 ZIP archive (preserving nested folderPath)
+          const total = allFiles.length;
+          const zip = new JSZip();
+          const sanitizedTitle = (media.title || 'TeraBox_Files').slice(0, 35).replace(/[^a-zA-Z0-9_-]/g, '_');
+          const usedEntryNames = new Set<string>();
+          let addedCount = 0;
+
+          for (let i = 0; i < total; i++) {
+            const tbFile = allFiles[i];
+            const sliceStart = Math.round((i / total) * 76) + 6;
+            const sliceEnd = Math.round(((i + 1) / total) * 76) + 6;
+            const statusText = `Mengemas file ${i + 1} dari ${total}: ${tbFile.filename}...`;
+            setDownloadProgress(sliceStart);
+            setDownloadStatusText(statusText);
+            setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'downloading' }));
+            showDownloadProgressNotification({
+              title: media.title || 'TeraBox ZIP',
+              progress: sliceStart,
+              statusText,
+              phase: 'downloading',
+              autoEnabled: autoNotificationRef.current
+            });
+
+            const safeName = tbFile.filename.replace(/[<>:"/\\|?*]+/g, '_').trim() || `file_${i + 1}.${tbFile.extension || 'mp4'}`;
+            const safeFolder = tbFile.folderPath
+              ? tbFile.folderPath
+                  .split('/')
+                  .map((seg) => seg.replace(/[<>:"/\\|?*]+/g, '_').trim())
+                  .filter(Boolean)
+                  .join('/')
+              : '';
+            let entryPath = safeFolder ? `${safeFolder}/${safeName}` : safeName;
+            if (usedEntryNames.has(entryPath)) {
+              const dot = entryPath.lastIndexOf('.');
+              entryPath = dot > 0
+                ? `${entryPath.slice(0, dot)}_${i + 1}${entryPath.slice(dot)}`
+                : `${entryPath}_${i + 1}`;
+            }
+            usedEntryNames.add(entryPath);
+
+            const downloadHref = buildProxyHref(tbFile.url, safeName, media, false);
+            try {
+              const tbBlob = await fetchVerifiedMediaBlob(downloadHref, tbFile.extension || 'mp4', {
+                startPct: sliceStart,
+                endPct: sliceEnd,
+                onProgress: (pct) => {
+                  setDownloadProgress(pct);
+                  showDownloadProgressNotification({
+                    title: media.title || 'TeraBox ZIP',
+                    progress: pct,
+                    statusText,
+                    phase: 'downloading',
+                    autoEnabled: autoNotificationRef.current
+                  });
+                }
+              });
+              zip.file(entryPath, tbBlob);
+              addedCount++;
+              setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'done' }));
+            } catch (fileErr) {
+              console.warn(`[TeraBox ZIP] Failed to fetch ${tbFile.filename}:`, fileErr);
+              setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'error' }));
+            }
+          }
+
+          if (addedCount === 0) {
+            throw new Error('Gagal mengunduh berkas TeraBox dari server sumber.');
+          }
+
+          setDownloadProgress(86);
+          setDownloadStatusText('Mengemas semua file ke dalam ZIP...');
+          const zipBlob = await zip.generateAsync({
+            type: 'blob',
+            compression: 'DEFLATE',
+            compressionOptions: { level: 5 }
+          });
+          const zipFilename = `DownloaderZero_${sanitizedTitle}_${addedCount}_File.zip`;
+          triggerBlobDownload(zipBlob, zipFilename);
+
+          await saveDownloadedMedia({
+            sourceUrl: media.url,
+            platform: 'terabox',
+            title: `${media.title || 'TeraBox'} (${addedCount} File)`,
+            author: media.author || 'TeraBox Cloud',
+            thumbnail: media.thumbnail || allFiles.find((f) => f.thumbnail)?.thumbnail || '',
+            quality: `${addedCount} File (ZIP)`,
+            resolution: 'ZIP',
+            mediaType: 'video',
+            extension: 'zip',
+            filename: zipFilename,
+            filesize: formatBytes(zipBlob.size),
+            filesizeBytes: zipBlob.size,
+            downloadUrl: allFiles[0].url,
+            blob: zipBlob
+          }).catch(() => {});
 
           await loadHistory();
           void logDownloadActivity({
             platform: 'terabox',
             url: media.url,
-            resolution: filesToDownload.map((f) => f.extension.toUpperCase()).join(', ') || targetFormat.resolution || 'File',
+            resolution: `ZIP (${addedCount} File)`,
             status: 'berhasil',
-            mediaType: filesToDownload[0]?.mediaType || 'file',
-            title: filesToDownload.map((f) => f.filename).join(', ')
+            mediaType: 'file',
+            title: media.title || `${addedCount} File TeraBox`
           });
+
           setDownloadProgress(100);
           setDownloadStatusText('Unduhan selesai!');
-          setCompletedLabel(
-            filesToDownload.length > 1
-              ? `${filesToDownload.length} File Terunduh!`
-              : filesToDownload[0].mediaType === 'video'
-                ? 'Video Terunduh!'
-                : 'File Terunduh!'
-          );
+          setCompletedLabel(`${addedCount} File TeraBox (ZIP) Terunduh!`);
           setBerandaStage('completed');
           await showDownloadResultNotification({
-            title: filesToDownload.length > 1 ? `${filesToDownload.length} File TeraBox` : filesToDownload[0].filename,
-            subtitle: formatBytes(totalTbBytes),
+            title: `${media.title || 'TeraBox'} (${addedCount} File ZIP)`,
+            subtitle: formatBytes(zipBlob.size),
             success: true,
             autoEnabled: autoNotificationRef.current
           });
@@ -3698,6 +4042,10 @@ export default function App() {
                 serverMode={serverMode}
                 selectedTeraboxFileIds={selectedTeraboxFileIds}
                 onToggleTeraboxFile={handleToggleTeraboxFile}
+                onToggleAllTeraboxFiles={handleToggleAllTeraboxFiles}
+                teraboxFileStatuses={teraboxFileStatuses}
+                onDownloadSingleTeraboxFile={handleDownloadSingleTeraboxFile}
+                onDownloadSelectedTeraboxFiles={handleDownloadSelectedTeraboxFiles}
                 selectedSpotifyTrackId={selectedSpotifyTrackId}
                 spotifyPlayTrigger={spotifyPlayTrigger}
                 spotifyTrackStatuses={spotifyTrackStatuses}

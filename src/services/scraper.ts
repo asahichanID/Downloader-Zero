@@ -1376,7 +1376,7 @@ async function scrapeTeraboxServer1(url: string, apiKey?: string, forceRefresh =
     }
   }
 
-  const metaPromise = fetchTeraboxShortUrlMeta(fullSurl, strippedSurl).catch(() => null);
+  const metaPromise = fetchTeraboxShortUrlMeta(fullSurl, strippedSurl, url).catch(() => null);
   const endpoint = `${NEOXR_BASE_URL}/terabox?url=${encodeURIComponent(url)}&apikey=${encodeURIComponent(key)}`;
   const response = await fetch(endpoint, {
     headers: {
@@ -1413,27 +1413,44 @@ async function scrapeTeraboxServer1(url: string, apiKey?: string, forceRefresh =
     throw new Error('Server 1 tidak menghasilkan tautan unduh TeraBox.');
   }
 
-  const primaryDlink = rawItems[0].dlink || rawItems[0].url || rawItems[0].download;
-  if (!(await verifyTeraboxDirectUrl(primaryDlink))) {
+  const firstCandidates = Array.from(
+    new Set([rawItems[0].dlink, rawItems[0].url, rawItems[0].download].filter((v): v is string => typeof v === 'string' && /^https?:\/\//i.test(v)))
+  );
+  let verifiedFieldUrl = '';
+  for (const cand of firstCandidates) {
+    if (await verifyTeraboxDirectUrl(cand)) {
+      verifiedFieldUrl = cand;
+      break;
+    }
+  }
+  if (!verifiedFieldUrl) {
     throw new Error('Link langsung Server 1 TeraBox tidak valid atau kedaluwarsa.');
   }
+  rawItems[0] = { ...rawItems[0], dlink: verifiedFieldUrl };
 
   const metaInfo = await metaPromise;
   if (metaInfo?.files && metaInfo.files.length > 0) {
+    if (metaInfo.files.length > rawItems.length && rawItems.length <= 1) {
+      throw new Error('Tautan folder/multi-file terdeteksi; beralih ke Server 2 untuk ekstraksi rekursif.');
+    }
     rawItems = rawItems.map((it: any, idx: number) => {
-      const m = metaInfo.files[idx] || metaInfo.files.find((x: any) => x?.server_filename && x.server_filename === it.server_filename);
+      const m =
+        metaInfo.files.find((x: any) => x?.fs_id && it?.fs_id && String(x.fs_id) === String(it.fs_id)) ||
+        metaInfo.files.find((x: any) => x?.server_filename && x.server_filename === it.server_filename) ||
+        metaInfo.files[idx];
       if (!m) return it;
       return {
         ...it,
         fs_id: it.fs_id && !String(it.fs_id).startsWith('wd-') ? it.fs_id : (m.fs_id || it.fs_id),
         server_filename: m.server_filename || it.server_filename,
+        _folderPath: it._folderPath || m._folderPath,
         bytes: it.bytes || (m.size ? Number(m.size) : undefined),
         thumbs: it.thumbs || m.thumbs
       };
     });
   }
 
-  const result = buildTeraboxMediaMetadata(url, rawItems, 'Server 1 TeraBox Engine');
+  const result = buildTeraboxMediaMetadata(url, rawItems, 'Server 1 TeraBox Engine', metaInfo?.shareTitle || '');
   if (teraboxS1Cache.size >= 40) {
     const oldestKey = teraboxS1Cache.keys().next().value;
     if (oldestKey) teraboxS1Cache.delete(oldestKey);
@@ -1452,15 +1469,13 @@ async function scrapeTerabox(url: string, apiKey?: string, serverMode: ServerMod
     } catch (err2) {
       if (serverMode === 'auto' && keyLimited) throw err2;
       if (serverMode === 'server2') throw err2;
-      console.warn('[TeraBox] Server 2 unavailable, failing over flexibly to Server 1:', err2);
       return await scrapeTeraboxServer1(url, apiKey, forceRefresh);
     }
   }
 
   try {
     return await scrapeTeraboxServer1(url, apiKey, forceRefresh);
-  } catch (err1) {
-    console.warn('[TeraBox] Server 1 unavailable, failing over flexibly to keyless Server 2:', err1);
+  } catch {
     return await scrapeTeraboxServer2(url, forceRefresh);
   }
 }

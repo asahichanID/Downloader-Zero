@@ -1,7 +1,8 @@
+import { applySafeCorsHeaders, applyPrivateNoStoreHeaders, sanitizeJobId } from '../src/services/security.ts';
+
 export default async function handler(req: any, res: any) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  applySafeCorsHeaders(req, res, 'GET, OPTIONS', 'Content-Type');
+  applyPrivateNoStoreHeaders(res);
 
   if (req.method === 'OPTIONS') {
     res.status(200).end();
@@ -11,7 +12,8 @@ export default async function handler(req: any, res: any) {
   try {
     const parsedUrl = new URL(req.url || '', `http://${req.headers?.host || 'localhost'}`);
     const query = Object.fromEntries(parsedUrl.searchParams.entries());
-    const jobId = query.jobId || query.id || req.query?.jobId || req.query?.id || '';
+    const rawJobId = query.jobId || query.id || req.query?.jobId || req.query?.id || '';
+    const jobId = sanitizeJobId(String(rawJobId));
 
     if (!jobId) {
       res.status(400).json({ success: false, error: 'Job ID tidak valid.' });

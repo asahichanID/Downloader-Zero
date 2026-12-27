@@ -23,7 +23,8 @@ import {
   Clock,
   AlertCircle,
   Disc3,
-  RefreshCw
+  RefreshCw,
+  Folder
 } from 'lucide-react';
 import type { MediaMetadata, MediaFormat, TeraboxFile, AudioTrack, ServerMode, UiMode } from '../types/index.ts';
 import { formatCount } from '../services/scraper.ts';
@@ -48,6 +49,10 @@ interface BerandaResultViewProps {
   serverMode?: ServerMode;
   selectedTeraboxFileIds: string[];
   onToggleTeraboxFile: (fileId: string) => void;
+  onToggleAllTeraboxFiles?: () => void;
+  teraboxFileStatuses?: Record<string, 'downloading' | 'done' | 'error'>;
+  onDownloadSingleTeraboxFile?: (file: TeraboxFile) => void;
+  onDownloadSelectedTeraboxFiles?: () => void;
   selectedSpotifyTrackId: string | null;
   spotifyPlayTrigger?: number;
   spotifyTrackStatuses?: Record<string, 'downloading' | 'done' | 'error'>;
@@ -455,6 +460,10 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   serverMode = 'auto',
   selectedTeraboxFileIds,
   onToggleTeraboxFile,
+  onToggleAllTeraboxFiles,
+  teraboxFileStatuses = {},
+  onDownloadSingleTeraboxFile,
+  onDownloadSelectedTeraboxFiles,
   selectedSpotifyTrackId,
   spotifyPlayTrigger = 0,
   spotifyTrackStatuses = {},
@@ -1354,26 +1363,41 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
         </div>
       </div>
 
-      {/* ZONE 4: Standalone File / Track Selector Section (TeraBox max 2 files, Spotify 1 track) */}
+      {/* ZONE 4: Standalone File / Track Selector Section (TeraBox unlimited checkboxes + per-file download, Spotify 1 track) */}
       {isTerabox && teraboxFiles.length > 0 && (
         <section aria-label="Pilih File TeraBox" className="space-y-2.5">
           <div className="flex items-end justify-between gap-2 px-0.5">
-            <div>
+            <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                Pilih File TeraBox
+                Daftar File TeraBox
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Ketuk untuk mempratinjau dan pilih hingga 2 file sekaligus
+                Centang file untuk unduhan pilihan atau ketuk ikon unduh per file
               </p>
             </div>
-            <span className={`text-xs font-mono tabular-nums font-bold shrink-0 ${
-              isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'
-            }`}>
-              {selectedTeraboxFileIds.length} / 2 dipilih
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {teraboxFiles.length > 1 && onToggleAllTeraboxFiles && (
+                <button
+                  type="button"
+                  onClick={onToggleAllTeraboxFiles}
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
+                    isNew
+                      ? 'bg-white dark:bg-[#1f2937] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      : 'bg-white/90 dark:bg-[#091635] border-slate-200 dark:border-blue-500/30 text-sky-700 dark:text-cyan-300 hover:bg-sky-50 dark:hover:bg-blue-900/40'
+                  }`}
+                >
+                  {selectedTeraboxFileIds.length === teraboxFiles.length ? 'Hapus Pilihan' : 'Pilih Semua'}
+                </button>
+              )}
+              <span className={`text-xs font-mono tabular-nums font-bold shrink-0 ${
+                isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'
+              }`}>
+                {selectedTeraboxFileIds.length} / {teraboxFiles.length}
+              </span>
+            </div>
           </div>
 
-          <div className={`rounded-2xl border divide-y overflow-hidden shadow-sm max-h-64 overflow-y-auto ${
+          <div className={`rounded-2xl border divide-y overflow-hidden shadow-sm max-h-[420px] overflow-y-auto ${
             isNew
               ? 'bg-white dark:bg-[#1f2937] border-slate-200 dark:border-slate-700 divide-slate-100 dark:divide-slate-700'
               : 'bg-white/95 dark:bg-[#091635]/95 border-slate-200 dark:border-blue-500/25 divide-slate-100 dark:divide-blue-900/50'
@@ -1381,6 +1405,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
             {teraboxFiles.map((file, idx) => {
               const isSelected = selectedTeraboxFileIds.includes(file.id);
               const isPreviewing = activeTeraboxFile?.id === file.id;
+              const fileStatus = teraboxFileStatuses[file.id];
               const FileIcon =
                 file.mediaType === 'video'
                   ? Film
@@ -1391,22 +1416,39 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                       : FileText;
 
               return (
-                <button
+                <div
                   key={file.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveTeraboxPreviewId(file.id);
-                    setVideoError(false);
-                    onToggleTeraboxFile(file.id);
-                  }}
-                  className={`w-full min-h-[60px] px-3.5 sm:px-4 py-3 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                  className={`w-full min-h-[64px] px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5 transition-colors ${
                     isSelected
                       ? isNew ? 'bg-blue-50/80 dark:bg-blue-900/25' : 'bg-sky-50/90 dark:bg-blue-900/30'
                       : 'hover:bg-slate-50 dark:hover:bg-white/5'
                   }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <span className="text-xs font-mono tabular-nums font-bold text-slate-400 dark:text-slate-500 w-5 text-center shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onToggleTeraboxFile(file.id)}
+                    aria-pressed={isSelected}
+                    aria-label={isSelected ? `Batal pilih ${file.filename}` : `Pilih ${file.filename}`}
+                    className={`w-6 h-6 rounded-lg flex items-center justify-center border shrink-0 transition-colors cursor-pointer ${
+                      isSelected
+                        ? isNew
+                          ? 'bg-blue-600 border-blue-600 text-white'
+                          : 'bg-sky-600 dark:bg-cyan-400 border-sky-600 dark:border-cyan-400 text-white dark:text-slate-950'
+                        : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600 text-transparent hover:border-blue-400'
+                    }`}
+                  >
+                    <Check className="w-3.5 h-3.5 stroke-[3]" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTeraboxPreviewId(file.id);
+                      setVideoError(false);
+                    }}
+                    className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer py-0.5"
+                  >
+                    <span className="text-[11px] font-mono tabular-nums font-bold text-slate-400 dark:text-slate-500 w-5 text-center shrink-0 hidden sm:inline">
                       {String(idx + 1).padStart(2, '0')}
                     </span>
 
@@ -1433,6 +1475,12 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                       <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
                         {file.filename}
                       </p>
+                      {file.folderPath && (
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1 truncate">
+                          <Folder className="w-3 h-3 shrink-0 opacity-75" />
+                          <span className="truncate">{file.folderPath}</span>
+                        </p>
+                      )}
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5 truncate">
                         <span className="uppercase font-mono">{file.extension}</span>
                         {file.size && (
@@ -1449,20 +1497,40 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                         )}
                       </p>
                     </div>
-                  </div>
+                  </button>
 
-                  <div
-                    className={`w-6 h-6 rounded-lg flex items-center justify-center border shrink-0 transition-colors ${
-                      isSelected
-                        ? isNew
-                          ? 'bg-blue-600 border-blue-600 text-white'
-                          : 'bg-sky-600 dark:bg-cyan-400 border-sky-600 dark:border-cyan-400 text-white dark:text-slate-950'
-                        : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-transparent'
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (fileStatus !== 'downloading') {
+                        onDownloadSingleTeraboxFile?.(file);
+                      }
+                    }}
+                    disabled={fileStatus === 'downloading'}
+                    title={`Unduh ${file.filename}`}
+                    aria-label={`Unduh ${file.filename}`}
+                    className={`min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center border shrink-0 transition-colors cursor-pointer active:scale-95 ${
+                      fileStatus === 'done'
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                        : fileStatus === 'error'
+                          ? 'bg-red-500/10 border-red-400/40 text-red-600 dark:text-red-400'
+                          : isNew
+                            ? 'bg-slate-100 hover:bg-blue-600 hover:text-white dark:bg-slate-800 dark:hover:bg-blue-600 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                            : 'bg-slate-100 hover:bg-sky-600 hover:text-white dark:bg-slate-900/90 dark:hover:bg-cyan-500 dark:hover:text-slate-950 border-slate-200 dark:border-blue-500/25 text-slate-700 dark:text-slate-200'
                     }`}
                   >
-                    <Check className="w-3.5 h-3.5 stroke-[3]" />
-                  </div>
-                </button>
+                    {fileStatus === 'downloading' ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-blue-500" />
+                    ) : fileStatus === 'done' ? (
+                      <Check className="w-4 h-4 stroke-[2.5]" />
+                    ) : fileStatus === 'error' ? (
+                      <AlertCircle className="w-4 h-4" />
+                    ) : (
+                      <Download className="w-4 h-4 stroke-[2.2]" />
+                    )}
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -1627,25 +1695,35 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
               </p>
             </>
           ) : isTerabox ? (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <button
                 type="button"
                 onClick={onClickDownload}
-                disabled={selectedTeraboxFileIds.length === 0}
                 className="w-full min-h-[54px] px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center justify-between gap-3 transition-colors duration-150 text-sm sm:text-base cursor-pointer disabled:opacity-50"
               >
                 <span className="inline-flex items-center gap-2.5 min-w-0">
                   <Download className="w-5 h-5 stroke-[2.4] shrink-0" />
                   <span className="truncate">
-                    {selectedTeraboxFileIds.length > 1
-                      ? `Unduh ${selectedTeraboxFileIds.length} File Terpilih`
-                      : `Unduh ${activeTeraboxFile?.filename || 'File TeraBox'}`}
+                    {`Unduh ${activeTeraboxFile?.filename || 'File TeraBox'}`}
                   </span>
                 </span>
                 <span className="text-xs font-semibold text-blue-100 whitespace-nowrap shrink-0">
                   MP4 / File
                 </span>
               </button>
+              {teraboxFiles.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => onDownloadSelectedTeraboxFiles?.()}
+                  disabled={selectedTeraboxFileIds.length === 0}
+                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-[#1f2937] hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-semibold flex items-center justify-center gap-2 transition-colors duration-150 text-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Download className="w-4 h-4 stroke-[2.2] shrink-0" />
+                  <span className="whitespace-nowrap">
+                    {`Unduh File (${selectedTeraboxFileIds.length})`}
+                  </span>
+                </button>
+              )}
               <p className="text-center text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 {qualitySummary} · Unduhan web terverifikasi &amp; aman ditinggal
               </p>
@@ -2003,16 +2081,27 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
               <button
                 type="button"
                 onClick={onClickDownload}
-                disabled={isTerabox && selectedTeraboxFileIds.length === 0}
                 className="w-full h-13 sm:h-14 rounded-full bg-gradient-to-r from-[#1864f7] via-[#1d74fe] to-[#00b4d8] hover:from-[#1354d4] hover:to-[#009ec0] shadow-xl shadow-blue-600/25 text-white font-bold flex items-center justify-center gap-2.5 transition-transform duration-150 text-sm sm:text-base cursor-pointer disabled:opacity-50 active:scale-[0.985]"
               >
                 <Download className="w-5 h-5 stroke-[2.5]" />
                 <span className="whitespace-nowrap">
-                  {isTerabox && selectedTeraboxFileIds.length > 1
-                    ? `Download (${selectedTeraboxFileIds.length} File)`
-                    : 'Download'}
+                  Download
                 </span>
               </button>
+
+              {isTerabox && teraboxFiles.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => onDownloadSelectedTeraboxFiles?.()}
+                  disabled={selectedTeraboxFileIds.length === 0}
+                  className="w-full h-11 sm:h-12 rounded-full border border-slate-300 dark:border-blue-500/35 bg-white/95 dark:bg-[#091635] hover:bg-sky-50 dark:hover:bg-blue-900/40 text-slate-800 dark:text-slate-100 font-semibold flex items-center justify-center gap-2 transition-colors duration-150 text-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Download className="w-4 h-4 stroke-[2.2]" />
+                  <span className="whitespace-nowrap">
+                    {`Unduh File (${selectedTeraboxFileIds.length})`}
+                  </span>
+                </button>
+              )}
 
               <p className="text-center text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 Siap disimpan · {qualitySummary}
