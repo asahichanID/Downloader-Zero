@@ -41,11 +41,13 @@ export function detectTeraboxFileType(filename: string): 'video' | 'audio' | 'ph
 const DEFAULT_TERABOX_HOSTS = [
   'https://www.1024terabox.com',
   'https://www.terabox.app',
-  'https://www.terabox.com'
+  'https://www.terabox.com',
+  'https://dm.terabox.com'
 ];
 
 const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+const NETDISK_UA = 'netdisk;1.0.0;PC;Windows;10';
 
 const SHARE_LIST_PAGE_SIZE = 100;
 const MAX_SHARE_FOLDERS = 60;
@@ -74,26 +76,59 @@ const teraboxS2Cache = new Map<string, { data: MediaMetadata; expiresAt: number 
 const inFlightTeraboxS2 = new Map<string, Promise<MediaMetadata>>();
 const TERABOX_S2_CACHE_TTL_MS = 90_000;
 
-function getConfiguredTeraboxCookie(): string {
-  if (typeof process === 'undefined' || !process.env) return '';
-  const fullCookie = (process.env.TERABOX_COOKIE || '').trim();
-  if (fullCookie) return fullCookie;
-  const ndus = (process.env.TERABOX_NDUS || '').trim();
-  if (ndus) return ndus.includes('=') ? ndus : `ndus=${ndus}`;
-  return '';
+const NON_AUTH_COOKIE_PREFIX = /^(?:_ga|_ga_|_gid|_gat|_gcl_|__stripe_|g_state$|_fwb$|_pin_unauth$|wcs_bt$)/i;
+
+export function normalizeTeraboxCookieInput(raw: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  let clean = raw.replace(/[\r\n\0]/g, ' ').trim();
+  // Strip wrapping quotes copied from .env / UI / curl
+  clean = clean.replace(/^["']+|["']+$/g, '').trim();
+  // Strip leading "Cookie:" header prefix if pasted from DevTools
+  clean = clean.replace(/^cookie\s*:\s*/i, '').trim();
+  if (!clean) return '';
+  // Single raw ndus value (no '=') -> auto-prefix with ndus=
+  if (!clean.includes('=')) {
+    return `ndus=${clean}`;
+  }
+  // Drop analytics/tracking cookies (some contain raw JSON quotes/dollar signs that can trigger edge rejections)
+  const kept = clean
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => {
+      const eq = part.indexOf('=');
+      if (eq <= 0) return false;
+      const key = part.slice(0, eq).trim();
+      const val = part.slice(eq + 1).trim();
+      if (!key || !val) return false;
+      return !NON_AUTH_COOKIE_PREFIX.test(key);
+    });
+  return kept.length > 0 ? kept.join('; ') : clean;
 }
 
-function getPreferredTeraboxHosts(rawUrl: string): string[] {
+export function getConfiguredTeraboxCookie(): string {
+  if (typeof process === 'undefined' || !process.env) return '';
+  const fullCookie = normalizeTeraboxCookieInput(process.env.TERABOX_COOKIE || '');
+  if (fullCookie) return fullCookie;
+  return normalizeTeraboxCookieInput(process.env.TERABOX_NDUS || '');
+}
+
+function getPreferredTeraboxHosts(rawUrl: string, configuredCookie = ''): string[] {
   const ordered: string[] = [];
-  // Prefer 1024terabox.com / terabox.app first since they respond fastest with jsToken + shorturlinfo
+  // If cookie explicitly indicates region dm (copied from dm.terabox.com), prioritize dm.terabox.com first
+  if (/(?:^|;\s*)ri=dm(?:;|$)/i.test(configuredCookie)) {
+    ordered.push('https://dm.terabox.com', 'https://www.terabox.com');
+  }
+  // Prefer matching TeraBox host (including terabox.com & dm.terabox.com where cookies are often issued)
   try {
     const parsed = new URL(rawUrl);
     const hostname = parsed.hostname.toLowerCase();
     if (
-      /(?:1024terabox\.com|terabox\.app|1024tera\.com|freeterabox\.com)$/i.test(hostname)
+      /(?:1024terabox\.com|terabox\.app|terabox\.com|1024tera\.com|freeterabox\.com)$/i.test(hostname)
     ) {
-      const normalized = hostname.startsWith('www.') ? hostname : `www.${hostname}`;
-      ordered.push(`https://${normalized}`);
+      const normalized =
+        hostname.startsWith('www.') || hostname.startsWith('dm.') ? hostname : `www.${hostname}`;
+      const candidate = `https://${normalized}`;
+      if (!ordered.includes(candidate)) ordered.push(candidate);
     }
   } catch {}
   for (const h of DEFAULT_TERABOX_HOSTS) {
@@ -127,6 +162,14 @@ function getItemUniqueKey(item: any): string {
   return `name:${String(item?.server_filename || item?.filename || '')}:${String(item?.size || '')}`;
 }
 
+function splitCookiePairs(raw: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => part.includes('='));
+}
+
 function mergeCookies(existing: string, setCookieHeaders: string[]): string {
   const jar = new Map<string, string>();
   const ingest = (raw: string) => {
@@ -147,12 +190,40 @@ function mergeCookies(existing: string, setCookieHeaders: string[]): string {
     .join('; ');
 }
 
+function mergeWithConfiguredCookie(
+  baseCookie: string,
+  responseCookies: string[],
+  configuredCookie: string,
+  addLang = false
+): string {
+  // Response Set-Cookie may set ndus=deleted or a guest token; configured cookie ALWAYS wins!
+  let merged = mergeCookies(baseCookie, responseCookies);
+  if (configuredCookie) {
+    merged = mergeCookies(merged, splitCookiePairs(configuredCookie));
+  }
+  if (addLang && merged && !/(?:^|;\s*)lang=/i.test(merged)) {
+    merged = mergeCookies(merged, ['lang=en']);
+  }
+  return merged;
+}
+
 function extractResponseCookies(res: Response): string[] {
   if (typeof res.headers.getSetCookie === 'function') {
     return res.headers.getSetCookie();
   }
   const single = res.headers.get('set-cookie');
   return single ? [single] : [];
+}
+
+function getDefaultRefererForUrl(candidateUrl: string): string {
+  try {
+    const h = new URL(candidateUrl).hostname.toLowerCase();
+    if (h.endsWith('terabox.com')) return 'https://www.terabox.com/';
+    if (h.endsWith('terabox.app')) return 'https://www.terabox.app/';
+    if (h.endsWith('1024tera.com')) return 'https://www.1024tera.com/';
+    if (h.endsWith('freeterabox.com')) return 'https://www.freeterabox.com/';
+  } catch {}
+  return 'https://www.1024terabox.com/';
 }
 
 async function resolveTeraboxRedirect(rawUrl: string): Promise<string> {
@@ -224,65 +295,110 @@ function isTeraboxDomainUrl(candidateUrl: string): boolean {
 export async function probeTeraboxDirectUrl(
   candidateUrl: string,
   cookieHeader = '',
-  referer?: string
-): Promise<{ ok: boolean; errorCode?: number; errorMsg?: string }> {
+  referer?: string,
+  options?: { userAgent?: string; addLangCookie?: boolean }
+): Promise<{
+  ok: boolean;
+  status?: number;
+  errorCode?: number;
+  errorMsg?: string;
+  contentType?: string;
+  redirectedHost?: string;
+}> {
   if (!candidateUrl || typeof candidateUrl !== 'string' || !/^https?:\/\//i.test(candidateUrl)) {
     return { ok: false, errorMsg: 'invalid_url' };
   }
   if (!isSafePublicUrl(candidateUrl).safe) {
     return { ok: false, errorMsg: 'blocked_url' };
   }
-  const isTeraHost = isTeraboxDomainUrl(candidateUrl);
-  const envCookie = isTeraHost ? getConfiguredTeraboxCookie() : '';
-  const effectiveCookie = isTeraHost
-    ? mergeCookies(cookieHeader, envCookie ? envCookie.split(';').map((c) => c.trim()) : [])
-    : '';
-  const effectiveReferer = referer || (isTeraHost ? 'https://www.1024terabox.com/' : '');
 
-  const buildHeaders = (withRange: boolean): Record<string, string> => ({
-    'User-Agent': DESKTOP_UA,
-    ...(effectiveReferer ? { Referer: effectiveReferer } : {}),
-    ...(effectiveCookie ? { Cookie: effectiveCookie } : {}),
-    ...(withRange ? { Range: 'bytes=0-15' } : {})
-  });
+  const envCookie = getConfiguredTeraboxCookie();
+  const ua = options?.userAgent || DESKTOP_UA;
+  const addLang = options?.addLangCookie ?? true;
+
+  const buildHeaders = (url: string, withRange: boolean): Record<string, string> => {
+    const isTeraHost = isTeraboxDomainUrl(url);
+    const effectiveCookie = isTeraHost
+      ? mergeWithConfiguredCookie(cookieHeader, [], envCookie, addLang)
+      : '';
+    const effectiveReferer = referer || (isTeraHost ? getDefaultRefererForUrl(url) : '');
+    return {
+      'User-Agent': ua,
+      'Accept-Language': 'en-US,en;q=0.9',
+      ...(effectiveReferer ? { Referer: effectiveReferer } : {}),
+      ...(effectiveCookie ? { Cookie: effectiveCookie } : {}),
+      ...(withRange ? { Range: 'bytes=0-15' } : {})
+    };
+  };
 
   try {
-    let probeRes = await fetch(candidateUrl, {
-      headers: buildHeaders(true),
-      signal: AbortSignal.timeout(3500)
-    });
+    let currentUrl = candidateUrl;
+    let probeRes: Response | null = null;
+    let redirectedHost = '';
+
+    // Manually follow redirects so Cookie header is preserved across TeraBox CDN subdomains
+    for (let hop = 0; hop < 5; hop++) {
+      probeRes = await fetch(currentUrl, {
+        redirect: 'manual',
+        headers: buildHeaders(currentUrl, true),
+        signal: AbortSignal.timeout(4000)
+      });
+
+      if (probeRes.status >= 300 && probeRes.status < 400) {
+        const loc = probeRes.headers.get('location');
+        try {
+          await probeRes.body?.cancel();
+        } catch {}
+        if (!loc) break;
+        const nextUrl = new URL(loc, currentUrl).toString();
+        if (!isSafePublicUrl(nextUrl).safe) {
+          return { ok: false, status: probeRes.status, errorMsg: 'blocked_redirect' };
+        }
+        currentUrl = nextUrl;
+        try {
+          redirectedHost = new URL(nextUrl).hostname;
+        } catch {}
+        continue;
+      }
+      break;
+    }
+
+    if (!probeRes) {
+      return { ok: false, errorMsg: 'no_response' };
+    }
 
     // Some proxy/CDN hosts reject Range probes (405/416/501) even when direct download works.
     if (probeRes.status === 405 || probeRes.status === 416 || probeRes.status === 501) {
       try {
         await probeRes.body?.cancel();
       } catch {}
-      probeRes = await fetch(candidateUrl, {
+      probeRes = await fetch(currentUrl, {
         method: 'HEAD',
-        headers: buildHeaders(false),
+        redirect: 'follow',
+        headers: buildHeaders(currentUrl, false),
         signal: AbortSignal.timeout(3500)
       });
     }
 
+    const ct = (probeRes.headers.get('content-type') || '').toLowerCase();
     if (probeRes.ok) {
-      const ct = (probeRes.headers.get('content-type') || '').toLowerCase();
       if (ct.includes('text/html') || ct.includes('application/json')) {
         try {
           await probeRes.body?.cancel();
         } catch {}
-        return { ok: false, errorMsg: `non_binary_${ct}` };
+        return { ok: false, status: probeRes.status, contentType: ct, redirectedHost: redirectedHost || undefined, errorMsg: `non_binary_${ct}` };
       }
       if (ct.includes('text/plain')) {
         const snippet = (await probeRes.text().catch(() => '')).trimStart();
         if (snippet.startsWith('{') || snippet.startsWith('<')) {
-          return { ok: false, errorMsg: `non_binary_${ct}` };
+          return { ok: false, status: probeRes.status, contentType: ct, redirectedHost: redirectedHost || undefined, errorMsg: `non_binary_${ct}` };
         }
-        return { ok: true };
+        return { ok: true, status: probeRes.status, contentType: ct, redirectedHost: redirectedHost || undefined };
       }
       try {
         await probeRes.body?.cancel();
       } catch {}
-      return { ok: true };
+      return { ok: true, status: probeRes.status, contentType: ct, redirectedHost: redirectedHost || undefined };
     }
 
     const errText = await probeRes.text().catch(() => '');
@@ -290,11 +406,21 @@ export async function probeTeraboxDirectUrl(
       const parsed = JSON.parse(errText);
       return {
         ok: false,
+        status: probeRes.status,
+        contentType: ct,
+        redirectedHost: redirectedHost || undefined,
         errorCode: typeof parsed?.error_code === 'number' ? parsed.error_code : probeRes.status,
         errorMsg: String(parsed?.error_msg || '')
       };
     } catch {
-      return { ok: false, errorCode: probeRes.status, errorMsg: errText.slice(0, 120) };
+      return {
+        ok: false,
+        status: probeRes.status,
+        contentType: ct,
+        redirectedHost: redirectedHost || undefined,
+        errorCode: probeRes.status,
+        errorMsg: errText.slice(0, 120)
+      };
     }
   } catch (e: any) {
     return { ok: false, errorMsg: e?.message || 'probe_timeout' };
@@ -305,8 +431,18 @@ export async function verifyTeraboxDirectUrl(candidateUrl: string): Promise<bool
   return (await probeTeraboxDirectUrl(candidateUrl)).ok;
 }
 
-function extractCookiesAndToken(pageRes: Response, html: string, prevCookie = ''): { cookieHeader: string; jsToken: string } {
-  const cookieHeader = mergeCookies(prevCookie, extractResponseCookies(pageRes));
+function extractCookiesAndToken(
+  pageRes: Response,
+  html: string,
+  prevCookie = '',
+  configuredCookie = ''
+): { cookieHeader: string; jsToken: string } {
+  const cookieHeader = mergeWithConfiguredCookie(
+    prevCookie,
+    extractResponseCookies(pageRes),
+    configuredCookie,
+    Boolean(configuredCookie)
+  );
 
   let decodedEval = html;
   const evalM = html.match(/decodeURIComponent\(`([^`]+)`\)/);
@@ -506,11 +642,11 @@ export async function fetchTeraboxShortUrlMeta(
   if (!fullSurl && !strippedSurl) return null;
   const baseSurl = strippedSurl || fullSurl.replace(/^1(?=[A-Za-z0-9_-]{8,})/, '');
   const infoSurl = baseSurl ? `1${baseSurl}` : fullSurl;
-  const hosts = getPreferredTeraboxHosts(sourceUrl);
   const envCookie = getConfiguredTeraboxCookie();
+  const hosts = getPreferredTeraboxHosts(sourceUrl, envCookie);
 
   for (const host of hosts) {
-    let cookieHeader = envCookie;
+    let cookieHeader = mergeWithConfiguredCookie('', [], envCookie, Boolean(envCookie));
     let jsToken = '';
 
     try {
@@ -526,7 +662,7 @@ export async function fetchTeraboxShortUrlMeta(
       });
       if (pageRes.ok) {
         const html = await pageRes.text();
-        const extracted = extractCookiesAndToken(pageRes, html, cookieHeader);
+        const extracted = extractCookiesAndToken(pageRes, html, cookieHeader, envCookie);
         cookieHeader = extracted.cookieHeader;
         jsToken = extracted.jsToken;
       }
@@ -577,7 +713,12 @@ export async function fetchTeraboxShortUrlMeta(
           randsk = String(infoJson.randsk || '');
           shareTitle = String(infoJson.title || '');
           if (randsk) {
-            cookieHeader = mergeCookies(cookieHeader, [`randsk=${encodeURIComponent(randsk)}`]);
+            cookieHeader = mergeWithConfiguredCookie(
+              cookieHeader,
+              [`randsk=${encodeURIComponent(randsk)}`],
+              envCookie,
+              Boolean(envCookie)
+            );
           }
         }
       }
@@ -627,6 +768,109 @@ export async function fetchTeraboxShortUrlMeta(
   return null;
 }
 
+interface AltDlinkProbeResult {
+  label: string;
+  url: string;
+  host: string;
+  ok: boolean;
+  status?: number;
+  errorCode?: number;
+  errorMsg?: string;
+  redirectedHost?: string;
+}
+
+function swapDlinkHostname(dlink: string, nextHost: string): string | null {
+  try {
+    const parsed = new URL(dlink);
+    if (parsed.hostname.toLowerCase() === nextHost.toLowerCase()) return null;
+    parsed.hostname = nextHost;
+    const out = parsed.toString();
+    return isSafePublicUrl(out).safe && isTeraboxDomainUrl(out) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildAlternateDlinkCandidates(
+  dlink: string,
+  metaHost: string
+): Array<{ label: string; url: string; referer: string; userAgent?: string; nextHost?: string }> {
+  const candidates: Array<{ label: string; url: string; referer: string; userAgent?: string; nextHost?: string }> = [];
+  const dTerabox = swapDlinkHostname(dlink, 'd.terabox.com');
+  const d1024 = swapDlinkHostname(dlink, 'd.1024terabox.com');
+  const dApp = swapDlinkHostname(dlink, 'd.terabox.app');
+
+  if (dTerabox) {
+    candidates.push({
+      label: 'd.terabox.com',
+      url: dTerabox,
+      referer: 'https://www.terabox.com/',
+      nextHost: 'd.terabox.com'
+    });
+    candidates.push({
+      label: 'd.terabox.com (dm)',
+      url: dTerabox,
+      referer: 'https://dm.terabox.com/',
+      nextHost: 'd.terabox.com'
+    });
+  }
+  if (dApp) {
+    candidates.push({
+      label: 'd.terabox.app',
+      url: dApp,
+      referer: 'https://www.terabox.app/',
+      nextHost: 'd.terabox.app'
+    });
+  }
+  if (d1024) {
+    candidates.push({
+      label: 'd.1024terabox.com',
+      url: d1024,
+      referer: 'https://www.1024terabox.com/',
+      nextHost: 'd.1024terabox.com'
+    });
+  }
+  candidates.push({
+    label: 'netdisk-ua',
+    url: dlink,
+    referer: `${metaHost}/`,
+    userAgent: NETDISK_UA
+  });
+  return candidates;
+}
+
+async function tryAlternateDlinkProbes(
+  dlink: string,
+  cookieHeader: string,
+  metaHost: string
+): Promise<{ winner?: AltDlinkProbeResult; results: AltDlinkProbeResult[] }> {
+  const candidates = buildAlternateDlinkCandidates(dlink, metaHost);
+  const results = await Promise.all(
+    candidates.map(async (c): Promise<AltDlinkProbeResult> => {
+      const probe = await probeTeraboxDirectUrl(c.url, cookieHeader, c.referer, {
+        userAgent: c.userAgent,
+        addLangCookie: true
+      });
+      let host = '';
+      try {
+        host = new URL(c.url).hostname;
+      } catch {}
+      return {
+        label: c.label,
+        url: c.url,
+        host,
+        ok: probe.ok,
+        status: probe.status,
+        errorCode: probe.errorCode,
+        errorMsg: probe.errorMsg,
+        redirectedHost: probe.redirectedHost
+      };
+    })
+  );
+  const winner = results.find((r) => r.ok);
+  return { winner, results };
+}
+
 /**
  * Tier 1: Native TeraBox `/api/sharedownload` (uses `primaryid`, `uk`, `sign`, `timestamp`, `extra.sekey` from `randsk`).
  * Batched in groups of 20 and executed rapidly with strict CDN probe check.
@@ -646,9 +890,22 @@ async function tryNativeTeraboxCloud(
   );
   if (directCandidates.length > 0) {
     const probe = await probeTeraboxDirectUrl(directCandidates[0].dlink, cookieHeader, referer);
-    if (probe.ok) {
+    let winningHost = '';
+    let directOk = probe.ok;
+    if (
+      !directOk &&
+      (probe.errorCode === 31045 || probe.errorCode === 403 || /user not exists/i.test(probe.errorMsg || ''))
+    ) {
+      const altRes = await tryAlternateDlinkProbes(directCandidates[0].dlink, cookieHeader, host);
+      if (altRes.winner) {
+        directOk = true;
+        winningHost = altRes.winner.host;
+      }
+    }
+    if (directOk) {
       for (const item of directCandidates) {
-        resolvedByKey.set(getItemUniqueKey(item), item);
+        const swapped = winningHost ? swapDlinkHostname(item.dlink, winningHost) : null;
+        resolvedByKey.set(getItemUniqueKey(item), swapped ? { ...item, dlink: swapped } : item);
       }
       if (resolvedByKey.size >= files.length) {
         return { items: Array.from(resolvedByKey.values()) };
@@ -729,9 +986,29 @@ async function tryNativeTeraboxCloud(
         const firstBatch = await fetchBatch(chunks[0]);
         if (firstBatch.length > 0) {
           const probe = await probeTeraboxDirectUrl(firstBatch[0].dlink, cookieHeader, referer);
-          if (probe.ok) {
+          let winningHost = '';
+          let probeSucceeded = probe.ok;
+
+          if (
+            !probeSucceeded &&
+            (probe.errorCode === 31045 || probe.errorCode === 403 || /user not exists/i.test(probe.errorMsg || ''))
+          ) {
+            const altRes = await tryAlternateDlinkProbes(firstBatch[0].dlink, cookieHeader, host);
+            if (altRes.winner) {
+              probeSucceeded = true;
+              winningHost = altRes.winner.host;
+            }
+          }
+
+          if (probeSucceeded) {
+            const normalizeItemDlink = (item: any) => {
+              if (!winningHost || !item?.dlink) return item;
+              const swapped = swapDlinkHostname(item.dlink, winningHost);
+              return swapped ? { ...item, dlink: swapped } : item;
+            };
+
             for (const bi of firstBatch) {
-              resolvedByKey.set(getItemUniqueKey(bi), bi);
+              resolvedByKey.set(getItemUniqueKey(bi), normalizeItemDlink(bi));
             }
             // Fetch remaining batches concurrently (up to 4 at once)
             const restChunks = chunks.slice(1);
@@ -741,7 +1018,7 @@ async function tryNativeTeraboxCloud(
               );
               for (const br of batchResults) {
                 for (const bi of br) {
-                  resolvedByKey.set(getItemUniqueKey(bi), bi);
+                  resolvedByKey.set(getItemUniqueKey(bi), normalizeItemDlink(bi));
                 }
               }
             }
@@ -1056,3 +1333,4 @@ export async function resolveTeraboxServer2(
     filename: picked.filename
   };
 }
+

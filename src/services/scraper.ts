@@ -33,7 +33,8 @@ import {
   extractTeraboxSurl,
   fetchTeraboxShortUrlMeta,
   verifyTeraboxDirectUrl,
-  buildTeraboxMediaMetadata
+  buildTeraboxMediaMetadata,
+  getConfiguredTeraboxCookie
 } from './server2/terabox-s2.ts';
 
 export {
@@ -55,7 +56,8 @@ export {
   scrapeFacebookServer2,
   resolveFacebookServer2,
   scrapeTeraboxServer2,
-  resolveTeraboxServer2
+  resolveTeraboxServer2,
+  getConfiguredTeraboxCookie
 };
 
 

@@ -14,7 +14,7 @@ dns.setDefaultResultOrder?.('ipv4first');
 net.setDefaultAutoSelectFamily?.(false);
 import NodeID3 from 'node-id3';
 import ffmpegStaticPath from 'ffmpeg-static';
-import { extractMedia, detectPlatform, resolveTikTokDownload, collectTikTokCandidateUrls, resolveYouTubeServer2, resolveSpotifyFullAudioServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, resolveTeraboxServer2, checkNeoxrApiKeyStatus, isNeoxrKeyKnownLimited } from './src/services/scraper.ts';
+import { extractMedia, detectPlatform, resolveTikTokDownload, collectTikTokCandidateUrls, resolveYouTubeServer2, resolveSpotifyFullAudioServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, resolveTeraboxServer2, checkNeoxrApiKeyStatus, isNeoxrKeyKnownLimited, getConfiguredTeraboxCookie } from './src/services/scraper.ts';
 import { getTikTokCdnCookieForUrl } from './src/services/server2/tiktok-s2.ts';
 import { detectSongFromAudioContent, getCachedSongResult, setCachedSongResult } from './src/services/songEngine.ts';
 import { buildMetadataSongHint } from './src/services/songHints.ts';
@@ -215,26 +215,42 @@ async function startServer() {
       });
     }
 
-    const envTeraboxCookie = (() => {
-      const full = (process.env.TERABOX_COOKIE || '').trim();
-      if (full) return full;
-      const ndus = (process.env.TERABOX_NDUS || '').trim();
-      return ndus ? (ndus.includes('=') ? ndus : `ndus=${ndus}`) : '';
-    })();
+    const envTeraboxCookie = getConfiguredTeraboxCookie();
     if (
       envTeraboxCookie &&
-      /(terabox|1024tera|4funbox|nephobox|freeterabox|momerybox)/i.test(candidateUrl)
+      /(terabox|1024tera|4funbox|nephobox|freeterabox|mirrobox|tibibox|momerybox)/i.test(candidateUrl)
     ) {
-      configs.push({
-        idx: 7,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
-          'Accept': '*/*',
-          'Accept-Language': 'en-US,en;q=0.9',
-          'Referer': ref || 'https://www.1024terabox.com/',
-          'Cookie': envTeraboxCookie
+      const tbCookieHeader = /(?:^|;\s*)lang=/i.test(envTeraboxCookie)
+        ? envTeraboxCookie
+        : `${envTeraboxCookie}; lang=en`;
+      const isDmRegion = /(?:^|;\s*)ri=dm(?:;|$)/i.test(envTeraboxCookie);
+      const tbDefaultRef = isDmRegion
+        ? 'https://dm.terabox.com/'
+        : /terabox\.com/i.test(candidateUrl)
+          ? 'https://www.terabox.com/'
+          : 'https://www.1024terabox.com/';
+      configs.unshift(
+        {
+          idx: 7,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+            'Accept': '*/*',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Referer': ref || tbDefaultRef,
+            'Cookie': tbCookieHeader
+          }
+        },
+        {
+          idx: 8,
+          headers: {
+            'User-Agent': 'netdisk;1.0.0;PC;Windows;10',
+            'Accept': '*/*',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Referer': ref || tbDefaultRef,
+            'Cookie': tbCookieHeader
+          }
         }
-      });
+      );
     }
 
     const preferRefererFirst = Boolean(
@@ -379,6 +395,49 @@ async function startServer() {
       }
     }
     try {
+      const isTeraboxHostUrl = (u: string) => {
+        try {
+          return /(?:terabox|1024tera|4funbox|nephobox|freeterabox|mirrobox|tibibox|momerybox)/i.test(new URL(u).hostname);
+        } catch {
+          return false;
+        }
+      };
+
+      // Manually follow TeraBox redirects so Cookie header is preserved across CDN subdomains (never leaked outside TeraBox)
+      if (headers.Cookie && isTeraboxHostUrl(target)) {
+        let currentUrl = target;
+        let lastRes: globalThis.Response | null = null;
+        for (let hop = 0; hop < 6; hop++) {
+          const hopHeaders: Record<string, string> = { ...headers };
+          if (!isTeraboxHostUrl(currentUrl)) {
+            delete hopHeaders.Cookie;
+            delete hopHeaders.cookie;
+          }
+          lastRes = await fetch(currentUrl, {
+            method,
+            headers: hopHeaders,
+            redirect: 'manual',
+            signal: controller.signal
+          });
+          if (lastRes.status >= 300 && lastRes.status < 400) {
+            const loc = lastRes.headers.get('location');
+            try { await lastRes.body?.cancel(); } catch {}
+            if (!loc) break;
+            const nextUrl = new URL(loc, currentUrl).toString();
+            if (!isSafePublicUrl(nextUrl).safe) {
+              throw new Error('Blocked unsafe redirect target');
+            }
+            currentUrl = nextUrl;
+            continue;
+          }
+          break;
+        }
+        clearTimeout(timer);
+        if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+        if (!lastRes) throw new Error('No upstream response');
+        return lastRes;
+      }
+
       const upstreamRes = await fetch(target, {
         method,
         headers,
