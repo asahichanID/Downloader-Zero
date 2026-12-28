@@ -257,6 +257,22 @@ html[data-ui-mode="new"]:not(.dark) .dz-card-active {
   animation: dzScaleIn 280ms var(--ease-fluid) both;
 }
 
+.dz-animate-enter-fast {
+  animation: dzFadeInUp 260ms var(--ease-fluid) both;
+}
+
+.dz-delay-1 {
+  animation-delay: 40ms;
+}
+
+.dz-delay-2 {
+  animation-delay: 80ms;
+}
+
+.dz-delay-3 {
+  animation-delay: 120ms;
+}
+
 /* Accessibility: Support prefers-reduced-motion */
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after {

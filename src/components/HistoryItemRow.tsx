@@ -21,6 +21,7 @@ interface HistoryItemRowProps {
   onDownloadAgain: (item: HistoryItem) => void;
   onDelete: (id: string) => void;
   uiMode?: UiMode;
+  variant?: 'standalone' | 'grouped';
 }
 
 interface MenuCoords {
@@ -34,9 +35,11 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
   onPlay,
   onDownloadAgain,
   onDelete,
-  uiMode = 'new'
+  uiMode = 'new',
+  variant = 'standalone'
 }) => {
   const isNew = uiMode === 'new';
+  const isGroupedNew = isNew && variant === 'grouped';
   const [isMenuOpen, setIsMenuOpen] = useState<boolean>(false);
   const [menuCoords, setMenuCoords] = useState<MenuCoords | null>(null);
   const [isCopied, setIsCopied] = useState<boolean>(false);
@@ -240,6 +243,123 @@ export const HistoryItemRow: React.FC<HistoryItemRowProps> = React.memo(({
           document.body
         )
       : null;
+
+  if (isGroupedNew) {
+    return (
+      <div
+        onClick={() => onPlay(item)}
+        className="group relative w-full px-3.5 sm:px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/40 active:bg-slate-100/80 dark:active:bg-slate-800/60 flex items-center justify-between gap-3 transition-colors duration-150 cursor-pointer select-none"
+      >
+        {/* Left Thumbnail + Duration */}
+        <div className="relative w-16 h-11 sm:w-[76px] sm:h-12 rounded-lg overflow-hidden bg-slate-200 dark:bg-slate-900 shrink-0">
+          {isSpotify && (!resolvedThumbnail || resolvedThumbnail.includes('favicon')) ? (
+            <div className="w-full h-full flex items-center justify-center bg-black">
+              <div className="w-7 h-7 rounded-full bg-[#1DB954] flex items-center justify-center">
+                <svg className="w-4 h-4 fill-black" viewBox="0 0 24 24">
+                  <path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm5.508 17.308a.747.747 0 01-1.03.248c-2.82-1.723-6.37-2.113-10.55-1.158a.75.75 0 11-.336-1.462c4.57-1.043 8.49-.597 11.668 1.342.348.213.46.666.248 1.03zm1.47-3.268a.936.936 0 01-1.288.309c-3.227-1.984-8.147-2.557-11.964-1.398a.937.937 0 11-.548-1.792c4.364-1.325 9.79-.684 13.49 1.593.407.25.539.78.31 1.288zm.126-3.41c-3.863-2.294-10.244-2.507-13.935-1.386a1.124 1.124 0 01-.655-2.152c4.24-1.288 11.288-1.042 15.74 1.602a1.125 1.125 0 01-1.15 1.936z" />
+                </svg>
+              </div>
+            </div>
+          ) : resolvedThumbnail ? (
+            <img
+              src={resolvedThumbnail}
+              alt={item.title}
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              crossOrigin="anonymous"
+              className="w-full h-full object-cover transition-transform duration-200 ease-out group-hover:scale-105"
+              onError={(e) => {
+                const img = e.currentTarget;
+                if (ytMatch && !img.src.includes('mqdefault') && !img.dataset.ytMq) {
+                  img.dataset.ytMq = '1';
+                  img.src = `https://i.ytimg.com/vi/${ytMatch[1]}/mqdefault.jpg`;
+                } else if (!img.dataset.localFallback) {
+                  img.dataset.localFallback = '1';
+                  img.src = '/banner_dz.png';
+                } else if (!img.dataset.cdnFallback) {
+                  img.dataset.cdnFallback = '1';
+                  img.src = 'https://cdn.jsdelivr.net/gh/asahichanID/media@main/banner_dz.png';
+                }
+              }}
+            />
+          ) : item.mediaType === 'audio' ? (
+            <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-emerald-600 to-blue-900">
+              <Music className="w-5 h-5 text-white" />
+            </div>
+          ) : item.mediaType === 'photos' ? (
+            <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-pink-600 to-indigo-900">
+              <Images className="w-5 h-5 text-white" />
+            </div>
+          ) : (
+            <div className="w-full h-full flex items-center justify-center bg-slate-800">
+              <Film className="w-5 h-5 text-blue-400" />
+            </div>
+          )}
+
+          {/* Subtle play hover overlay */}
+          <div className="absolute inset-0 bg-slate-950/35 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity duration-150">
+            <Play className="w-4 h-4 text-white fill-white" />
+          </div>
+
+          {displayDuration && (
+            <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/80 text-[9px] font-mono font-semibold text-white leading-none tabular-nums">
+              {displayDuration}
+            </span>
+          )}
+        </div>
+
+        {/* Middle: Title & Clean Unboxed Metadata */}
+        <div className="flex-1 min-w-0">
+          <h4 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate leading-snug transition-colors duration-150">
+            {item.title}
+          </h4>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5 truncate">
+            <span>{platformDisplayName}</span>
+            <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+            <span>{formatTag}</span>
+            <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+            <span className="tabular-nums">{qualityTag}</span>
+          </p>
+        </div>
+
+        {/* Right: Quick Copy + Completed Indicator + 3-dots menu */}
+        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+          {originalUrl && (
+            <button
+              type="button"
+              onClick={handleCopyOriginalUrl}
+              title={isCopied ? 'URL asli tersalin' : 'Salin URL asli'}
+              aria-label={isCopied ? 'URL asli tersalin' : 'Salin URL asli'}
+              className={`w-10 h-10 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center active:scale-90 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                isCopied
+                  ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/50'
+                  : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              {isCopied ? <CheckCheck className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+            </button>
+          )}
+
+          <button
+            ref={buttonRef}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setIsMenuOpen((prev) => !prev);
+            }}
+            className="w-10 h-10 sm:w-9 sm:h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 flex items-center justify-center active:scale-90 transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            aria-label="Menu opsi riwayat"
+            aria-expanded={isMenuOpen}
+          >
+            <MoreVertical className="w-4 h-4" />
+          </button>
+        </div>
+
+        {popupMenu}
+      </div>
+    );
+  }
 
   return (
     <div

@@ -4084,11 +4084,11 @@ export default function App() {
               />
             </section>
           ) : (
-            <div className={isNewUi ? 'space-y-6 sm:space-y-7' : 'space-y-5'}>
+            <div className={isNewUi ? 'space-y-5 sm:space-y-6' : 'space-y-5'}>
               {/* URL Input Bar & Download CTA */}
               <section
                 aria-label="Input Link Unduhan"
-                className={`${isNewUi ? 'mt-9 sm:mt-8' : '-mt-10 sm:-mt-12'} relative z-20`}
+                className={`${isNewUi ? '-mt-7 sm:-mt-9 dz-animate-enter-fast' : '-mt-10 sm:-mt-12'} relative z-20`}
               >
                 <UrlInputCard
                   url={url}
@@ -4112,7 +4112,10 @@ export default function App() {
               </section>
 
               {/* Platform yang didukung */}
-              <section aria-label="Platform yang didukung">
+              <section
+                aria-label="Platform yang didukung"
+                className={isNewUi ? 'dz-animate-enter-fast dz-delay-1' : undefined}
+              >
                 <PlatformCards
                   selectedPlatform={selectedPlatform}
                   onSelectPlatform={handleSelectPlatform}
@@ -4129,7 +4132,10 @@ export default function App() {
               )}
 
               {/* Riwayat Download */}
-              <section aria-label="Riwayat Unduhan">
+              <section
+                aria-label="Riwayat Unduhan"
+                className={isNewUi ? 'dz-animate-enter-fast dz-delay-2' : undefined}
+              >
                 <HistorySection
                   items={historyItems}
                   onViewAll={handleGoToHistory}
