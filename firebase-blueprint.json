@@ -123,6 +123,91 @@
         }
       },
       "required": ["platform", "url", "resolution", "status", "mediaType", "visitorId", "timestamp"]
+    },
+    "DzUpdate": {
+      "title": "DzUpdate",
+      "description": "Persistent DownloaderZero update announcement or AI Studio draft stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique immutable update identifier matching the document ID."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Headline of the update announcement."
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Optional release version label (e.g. v1.2.1)."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Rilis", "Fitur Baru", "Peningkatan", "Perbaikan", "Keamanan", "Pengumuman"],
+          "description": "Category label of the update."
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Detailed summary description of the update."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Release date in ISO YYYY-MM-DD format."
+        },
+        "changes": {
+          "type": "array",
+          "description": "Bounded list (max 20) of concise change bullet items."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "published", "archived"],
+          "description": "Publication workflow status. AI Studio drafts must start as draft."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["admin", "ai_studio"],
+          "description": "Immutable origin indicator of the update record."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "UID of the verified administrator who last wrote the document."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update."
+        },
+        "publishedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when published, or null."
+        },
+        "archivedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when archived, or null."
+        }
+      },
+      "required": ["id", "title", "category", "description", "date", "changes", "status", "source", "updatedBy", "createdAt", "updatedAt", "publishedAt", "archivedAt"]
     }
   },
   "firestore": {
@@ -141,6 +226,10 @@
     "/download_activities/{activityId}": {
       "schema": { "$ref": "#/entities/DownloadActivity" },
       "description": "Download activity logs (latest 50 queried via orderBy('timestamp', 'desc').limit(50))."
+    },
+    "/dz_updates/{updateId}": {
+      "schema": { "$ref": "#/entities/DzUpdate" },
+      "description": "Persistent update announcements and drafts managed by administrators."
     }
   }
 }

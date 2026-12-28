@@ -10,6 +10,7 @@ import { UrlInputCard } from './components/UrlInputCard.tsx';
 import { PlatformCards } from './components/PlatformCards.tsx';
 import { TipPromoCard } from './components/TipPromoCard.tsx';
 import { HistorySection } from './components/HistorySection.tsx';
+import { HomeBottomSections } from './components/HomeBottomSections.tsx';
 import { BottomNavbar, type TabType } from './components/BottomNavbar.tsx';
 import { FormatSelectorModal, type InstantModalStage, type InstantDownloadFileStats } from './components/FormatSelectorModal.tsx';
 import { FloatingVideoPlayer } from './components/FloatingVideoPlayer.tsx';
@@ -4145,6 +4146,11 @@ export default function App() {
                   uiMode={uiMode}
                 />
               </section>
+
+              {/* Pembaruan DZ, Informasi DownloaderZero & Footer (Tampilan Baru) */}
+              {isNewUi && (
+                <HomeBottomSections onOpenTerms={handleOpenTerms} />
+              )}
             </div>
           )
         )}

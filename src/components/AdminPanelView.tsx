@@ -16,8 +16,10 @@ import {
   AlertTriangle,
   Loader2,
   ShieldAlert,
-  LogIn
+  LogIn,
+  Megaphone
 } from 'lucide-react';
+import { AdminUpdatesManager } from './AdminUpdatesManager.tsx';
 import {
   TARGET_WEB_DOMAIN,
   hasAdminAccess,
@@ -39,6 +41,8 @@ interface AdminPanelViewProps {
 }
 
 type ActivityFilter = 'all' | 'berhasil' | 'gagal';
+
+type AdminSection = 'activity' | 'updates';
 
 type DeleteConfirmState =
   | { mode: 'single'; item: DownloadActivityRecord }
@@ -101,6 +105,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = React.memo(({
   onBackToSettings
 }) => {
   const isAuthorizedAdmin = Boolean(isAdmin && hasAdminAccess());
+
+  const [adminSection, setAdminSection] = useState<AdminSection>('activity');
 
   const [siteViews, setSiteViews] = useState<number | null>(null);
   const [viewsError, setViewsError] = useState<string | null>(null);
@@ -335,6 +341,51 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = React.memo(({
         )}
       </div>
 
+      {/* Admin Section Switcher */}
+      <div
+        className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/70"
+        role="tablist"
+        aria-label="Bagian panel administrator"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={adminSection === 'activity'}
+          onClick={() => setAdminSection('activity')}
+          className={`h-9 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+            adminSection === 'activity'
+              ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+          }`}
+        >
+          <Activity className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">Aktivitas &amp; Statistik</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={adminSection === 'updates'}
+          onClick={() => setAdminSection('updates')}
+          className={`h-9 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+            adminSection === 'updates'
+              ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+          }`}
+        >
+          <Megaphone className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">Manajemen Pembaruan</span>
+        </button>
+      </div>
+
+      {adminSection === 'updates' ? (
+        <AdminUpdatesManager
+          authUserEmail={authUserEmail}
+          isSigningIn={isSigningIn}
+          onRequestAdminSignIn={handleGoogleAdminLogin}
+        />
+      ) : (
+        <>
       {/* 1. Viewing Module (Strictly Non-Clickable / Read-Only, NO Delete Button) */}
       <div
         aria-label="Viewing Kunjungan Web"
@@ -725,6 +776,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = React.memo(({
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

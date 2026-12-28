@@ -38,8 +38,8 @@ import type { PlatformType } from '../types/index.ts';
 import { sanitizePublicLogUrl } from './security.ts';
 
 export const TARGET_WEB_DOMAIN = 'https://downloader-zero.vercel.app/';
-const FIREBASE_PROJECT_ID = 'viewing-and-download';
-const FIRESTORE_REST_BASE = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+export const FIREBASE_PROJECT_ID = 'viewing-and-download';
+export const FIRESTORE_REST_BASE = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 const ADMIN_ACCESS_STORAGE_KEY = 'dz_admin_access';
 const MAX_ACTIVITY_LOGS = 50;
 
@@ -151,7 +151,7 @@ if (typeof window !== 'undefined' && app && firebaseConfig.measurementId) {
     .catch(() => {});
 }
 
-function isFirestoreNetworkOrOfflineError(error: unknown): boolean {
+export function isFirestoreNetworkOrOfflineError(error: unknown): boolean {
   const code = String((error as any)?.code || '').toLowerCase();
   const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
   return (
@@ -289,7 +289,7 @@ export async function signOutAdmin(): Promise<void> {
   await signOut(auth);
 }
 
-async function getRestAuthHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
+export async function getRestAuthHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
   const headers: Record<string, string> = { ...(extra || {}) };
   if (auth?.currentUser) {
     try {
