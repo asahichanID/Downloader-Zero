@@ -219,6 +219,772 @@ export const SettingsFullView: React.FC<SettingsFullViewProps> = React.memo(({
     }
   ];
 
+  const bannerSubtitle = isDownloadingBanner
+    ? `${downloadingBannerLabel} (${bannerDownloadProgress}%)`
+    : activeBanner === 'lily_wuwa'
+      ? 'Lily - Wuwa · Animasi'
+      : activeBanner === 'wuthering_waves'
+        ? 'Wuthering waves · Animasi'
+        : 'Default · PNG';
+
+  const activeServerSummary =
+    currentMode === 'auto'
+      ? 'Otomatis'
+      : currentMode === 'server1'
+        ? (isServer1Limited ? 'Server 1 · Limit' : 'Server 1')
+        : 'Server 2';
+
+  const activeServerDesc =
+    currentMode === 'auto'
+      ? 'Memilih jalur server terbaik secara otomatis.'
+      : currentMode === 'server1'
+        ? (isServer1Limited
+          ? 'Kuota utama sedang limit. Anda dapat memasukkan API Key pribadi atau beralih ke Otomatis.'
+          : 'Memprioritaskan Server 1 dengan cadangan otomatis ke Server 2.')
+        : 'Memprioritaskan Server 2 dengan cadangan otomatis ke Server 1.';
+
+  const clipboardStatusLabel = !autoClipboard
+    ? 'Nonaktif'
+    : clipboardPermission === 'granted'
+      ? 'Diizinkan'
+      : clipboardPermission === 'denied'
+        ? 'Diblokir Chrome'
+        : clipboardPermission === 'unsupported'
+          ? 'Terbatas'
+          : 'Perlu izin';
+
+  const clipboardStatusTone = !autoClipboard
+    ? 'text-slate-500 dark:text-slate-400'
+    : clipboardPermission === 'granted'
+      ? 'text-emerald-600 dark:text-emerald-400'
+      : clipboardPermission === 'denied'
+        ? 'text-amber-600 dark:text-amber-400'
+        : clipboardPermission === 'unsupported'
+          ? 'text-slate-500 dark:text-slate-400'
+          : 'text-blue-600 dark:text-blue-400';
+
+  const notificationStatusLabel = !autoNotification
+    ? 'Nonaktif'
+    : notificationPermission === 'granted'
+      ? 'Diizinkan'
+      : notificationPermission === 'denied'
+        ? 'Diblokir Chrome'
+        : notificationPermission === 'unsupported'
+          ? 'Tidak didukung'
+          : 'Perlu izin';
+
+  const notificationStatusTone = !autoNotification
+    ? 'text-slate-500 dark:text-slate-400'
+    : notificationPermission === 'granted'
+      ? 'text-emerald-600 dark:text-emerald-400'
+      : notificationPermission === 'denied'
+        ? 'text-amber-600 dark:text-amber-400'
+        : notificationPermission === 'unsupported'
+          ? 'text-slate-500 dark:text-slate-400'
+          : 'text-blue-600 dark:text-blue-400';
+
+  if (isNew) {
+    const groupClass =
+      'bg-white dark:bg-[#151e2e] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden divide-y divide-slate-100 dark:divide-slate-800/80';
+    const sectionRowClass =
+      'grid grid-cols-1 md:grid-cols-[188px_minmax(0,1fr)] gap-2 md:gap-6 items-start';
+    const iconBoxClass =
+      'w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800/90 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0';
+
+    return (
+      <div className="w-full pb-24 pt-2 space-y-5 md:space-y-6">
+        {/* Compact Page Header */}
+        <div className="flex items-center gap-3 pb-3.5 border-b border-slate-200 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={onBackToHome}
+            aria-label="Kembali ke Beranda"
+            className="w-10 h-10 rounded-lg flex items-center justify-center bg-white dark:bg-[#151e2e] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 active:scale-95 transition-all duration-150 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-50 leading-tight">
+              Pengaturan
+            </h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+              Tampilan, server unduhan, izin browser, dan data lokal
+            </p>
+          </div>
+        </div>
+
+        {/* Category 1: Tampilan */}
+        <section className={sectionRowClass} aria-labelledby="settings-cat-display">
+          <div className="px-0.5 md:pt-1">
+            <h2
+              id="settings-cat-display"
+              className="text-xs font-semibold text-slate-900 dark:text-slate-100 tracking-wide"
+            >
+              Tampilan
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+              Antarmuka, tema warna, dan banner
+            </p>
+          </div>
+
+          <div className={groupClass}>
+            {/* Mode Tampilan UI */}
+            <div className="px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className={iconBoxClass}>
+                  <Layout className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight">
+                    Mode Antarmuka
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    Simpel &amp; terstruktur
+                  </p>
+                </div>
+              </div>
+
+              <div
+                className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/70 shrink-0"
+                role="group"
+                aria-label="Pilih mode tampilan UI"
+              >
+                {uiOptions.map((opt) => {
+                  const active = uiMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onChangeUiMode?.(opt.id)}
+                      className={`px-2.5 sm:px-3 h-8 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                        active
+                          ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.id === 'new' ? 'Baru' : 'Lama'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Tema */}
+            <div className="px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className={iconBoxClass}>
+                  {isDark ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight">
+                    Tema Warna
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    {isDark ? 'Mode gelap aktif' : 'Mode terang aktif'}
+                  </p>
+                </div>
+              </div>
+
+              <div
+                className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/70 shrink-0"
+                role="group"
+                aria-label="Pilih tema warna"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isDark) onToggleTheme();
+                  }}
+                  className={`px-2.5 sm:px-3 h-8 rounded-md text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                    !isDark
+                      ? 'bg-white text-blue-600 shadow-xs'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Sun className="w-3.5 h-3.5" />
+                  <span>Terang</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isDark) onToggleTheme();
+                  }}
+                  className={`px-2.5 sm:px-3 h-8 rounded-md text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                    isDark
+                      ? 'bg-slate-900 text-blue-400 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Moon className="w-3.5 h-3.5" />
+                  <span>Gelap</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Banner Animasi */}
+            <button
+              type="button"
+              onClick={onOpenBannerSelector}
+              aria-label="Buka pilihan Banner Animasi"
+              className="w-full px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/40 active:bg-slate-100/80 dark:active:bg-slate-800/60 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className={iconBoxClass}>
+                  <Film className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight">
+                    Banner Animasi
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 tabular-nums">
+                    {bannerSubtitle}
+                  </p>
+                </div>
+              </div>
+
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+            </button>
+          </div>
+        </section>
+
+        {/* Category 2: Server & Unduhan */}
+        <section className={sectionRowClass} aria-labelledby="settings-cat-download">
+          <div className="px-0.5 md:pt-1">
+            <h2
+              id="settings-cat-download"
+              className="text-xs font-semibold text-slate-900 dark:text-slate-100 tracking-wide"
+            >
+              Server &amp; Unduhan
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+              Jalur ekstraksi dan perilaku unduh
+            </p>
+          </div>
+
+          <div className={groupClass}>
+            {/* Server Selection */}
+            <div className="px-3.5 sm:px-4 py-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className={iconBoxClass}>
+                    <Server className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight">
+                      Server Unduhan
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      Langsung aktif tanpa konfirmasi
+                    </p>
+                  </div>
+                </div>
+
+                <span
+                  className={`text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                    currentMode === 'server1' && isServer1Limited
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {activeServerSummary}
+                </span>
+              </div>
+
+              <div
+                className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60"
+                role="radiogroup"
+                aria-label="Pilih server unduhan"
+              >
+                {serverOptions.map((opt) => {
+                  const isLimitedServer1 = opt.id === 'server1' && isServer1Limited;
+                  const isSelected = isLimitedServer1 ? false : currentMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={currentMode === opt.id}
+                      onClick={() => handleSelectMode(opt.id)}
+                      className={`h-9 px-2 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                        isSelected
+                          ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                          : isLimitedServer1
+                            ? 'text-amber-700 dark:text-amber-400 hover:bg-white/60 dark:hover:bg-slate-900/40'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {isLimitedServer1 && <AlertTriangle className="w-3.5 h-3.5 shrink-0" />}
+                      <span className="truncate">{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p
+                className={`text-[11px] leading-snug ${
+                  currentMode === 'server1' && isServer1Limited
+                    ? 'text-amber-700 dark:text-amber-300'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {activeServerDesc}
+              </p>
+            </div>
+
+            {/* Optional API Key sub-row inside Server group */}
+            {currentMode === 'server1' && (
+              <div className="px-3.5 sm:px-4 py-3 bg-slate-50/70 dark:bg-slate-900/40 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Key className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                    <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      API Key Server 1
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                      · Opsional
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowApiInfo((prev) => !prev)}
+                    aria-label="Penjelasan API Key Server 1"
+                    aria-expanded={showApiInfo}
+                    className={`w-6 h-6 rounded-md border flex items-center justify-center text-[11px] font-bold cursor-pointer shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                      showApiInfo
+                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    ?
+                  </button>
+                </div>
+
+                {showApiInfo && (
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Server 1 tetap bisa dipakai tanpa API Key. Tambahkan key pribadi jika ingin memakai kuota sendiri melalui{' '}
+                    <a
+                      href="https://api.neoxr.eu"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold text-blue-600 dark:text-blue-400 underline underline-offset-2 hover:text-blue-700 dark:hover:text-blue-300"
+                    >
+                      api.neoxr.eu
+                    </a>
+                    .
+                  </p>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder="Masukkan API Key..."
+                    className="flex-1 min-w-0 h-9 px-3 bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 font-mono focus:outline-none focus:border-blue-500 dark:focus:border-blue-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveApiKey}
+                    className="h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer active:scale-95 transition-all duration-150 shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  >
+                    {isSaved && <Check className="w-3.5 h-3.5" />}
+                    <span>{isSaved ? 'Tersimpan' : 'Simpan'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Unduh Instan */}
+            <div
+              onClick={() => onToggleInstantDownload?.()}
+              className="px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors duration-150"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                    instantDownload
+                      ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
+                      : 'bg-slate-100 dark:bg-slate-800/90 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Zap className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[13px] leading-tight">
+                    <h3 className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      Unduh Instan
+                    </h3>
+                    <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                    <span
+                      className={`text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                        instantDownload
+                          ? 'text-blue-600 dark:text-blue-400'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {instantDownload ? 'Aktif' : 'Nonaktif'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                    Langsung unduh setelah pilih kualitas tanpa pratinjau
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={instantDownload}
+                aria-label="Aktifkan Unduh Instan"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleInstantDownload?.();
+                }}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#151e2e] ${
+                  instantDownload ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform duration-150 ${
+                    instantDownload ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Category 3: Otomasi & Izin Browser */}
+        <section className={sectionRowClass} aria-labelledby="settings-cat-permissions">
+          <div className="px-0.5 md:pt-1">
+            <h2
+              id="settings-cat-permissions"
+              className="text-xs font-semibold text-slate-900 dark:text-slate-100 tracking-wide"
+            >
+              Otomasi &amp; Izin
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+              Papan klip dan notifikasi browser
+            </p>
+          </div>
+
+          <div className={groupClass}>
+            {/* Klip Otomatis */}
+            <div className="px-3.5 sm:px-4 py-3 space-y-2.5">
+              <div
+                onClick={() => onToggleAutoClipboard?.()}
+                className="flex items-center justify-between gap-3 cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                      autoClipboard && clipboardPermission === 'granted'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-slate-100 dark:bg-slate-800/90 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <ClipboardCheck className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[13px] leading-tight flex-wrap">
+                      <h3 className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        Klip Otomatis
+                      </h3>
+                      <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                      <span className={`text-[11px] font-medium whitespace-nowrap ${clipboardStatusTone}`}>
+                        {clipboardStatusLabel}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                      Otomatis menempelkan link yang baru disalin ke kotak input
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoClipboard}
+                  aria-label="Aktifkan Klip Otomatis"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleAutoClipboard?.();
+                  }}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#151e2e] ${
+                    autoClipboard ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform duration-150 ${
+                      autoClipboard ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {autoClipboard && clipboardPermission === 'prompt' && (
+                <div className="pl-11 flex items-center justify-between gap-2.5">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                    Ketuk tombol untuk memunculkan permintaan izin papan klip di Chrome.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onRequestClipboardPermission?.()}
+                    className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer active:scale-95 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  >
+                    Izinkan Chrome
+                  </button>
+                </div>
+              )}
+
+              {autoClipboard && clipboardPermission === 'denied' && (
+                <div className="pl-11 flex items-center justify-between gap-2.5">
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
+                    Diblokir Chrome. Aktifkan izin Papan Klip lewat ikon pengaturan situs di bilah alamat.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onRequestClipboardPermission?.()}
+                    className="h-8 px-3 rounded-lg bg-amber-100 hover:bg-amber-200 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-200 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                  >
+                    Cek Izin
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Notifikasi Real-time */}
+            <div className="px-3.5 sm:px-4 py-3 space-y-2.5">
+              <div
+                onClick={() => onToggleAutoNotification?.()}
+                className="flex items-center justify-between gap-3 cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                      autoNotification && notificationPermission === 'granted'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-slate-100 dark:bg-slate-800/90 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <Bell className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[13px] leading-tight flex-wrap">
+                      <h3 className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        Notifikasi Real-time
+                      </h3>
+                      <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                      <span className={`text-[11px] font-medium whitespace-nowrap ${notificationStatusTone}`}>
+                        {notificationStatusLabel}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                      Progres &amp; kabar unduhan selesai saat web ditinggal
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoNotification}
+                  aria-label="Aktifkan Notifikasi Real-time"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleAutoNotification?.();
+                  }}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#151e2e] ${
+                    autoNotification ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 rounded-full bg-white shadow-xs transition-transform duration-150 ${
+                      autoNotification ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {autoNotification && notificationPermission === 'default' && (
+                <div className="pl-11 flex items-center justify-between gap-2.5">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                    Ketuk tombol untuk mengizinkan notifikasi browser sekarang.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onRequestNotificationPermission?.()}
+                    className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer active:scale-95 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  >
+                    Izinkan Chrome
+                  </button>
+                </div>
+              )}
+
+              {autoNotification && notificationPermission === 'denied' && (
+                <div className="pl-11 flex items-center justify-between gap-2.5">
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
+                    Diblokir Chrome. Buka ikon pengaturan situs → Izin → Notifikasi → Izinkan.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onRequestNotificationPermission?.()}
+                    className="h-8 px-3 rounded-lg bg-amber-100 hover:bg-amber-200 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-200 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                  >
+                    Cek Izin
+                  </button>
+                </div>
+              )}
+
+              {autoNotification && notificationPermission === 'granted' && onTestNotification && (
+                <div className="pl-11 flex items-center justify-between gap-2.5">
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300 leading-snug">
+                    Aktif. Anda bisa meninggalkan halaman saat unduhan berjalan.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onTestNotification()}
+                    className="h-8 px-3 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  >
+                    Tes
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* Category 4: Data & Sistem */}
+        <section className={sectionRowClass} aria-labelledby="settings-cat-data">
+          <div className="px-0.5 md:pt-1">
+            <h2
+              id="settings-cat-data"
+              className="text-xs font-semibold text-slate-900 dark:text-slate-100 tracking-wide"
+            >
+              Data &amp; Sistem
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+              {isAdmin ? 'Cache lokal dan panel admin' : 'Penyimpanan cache lokal'}
+            </p>
+          </div>
+
+          <div className={groupClass}>
+            {/* Riwayat Unduhan */}
+            <div className="px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight">
+                    Riwayat Unduhan
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    Hapus seluruh cache riwayat di perangkat ini
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleClear}
+                className={`h-8 px-3 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer active:scale-95 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${
+                  historyCleared
+                    ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-red-50 hover:bg-red-100 dark:bg-red-950/40 dark:hover:bg-red-950/70 border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400'
+                }`}
+              >
+                {historyCleared ? 'Bersih!' : 'Bersihkan'}
+              </button>
+            </div>
+
+            {/* Administrasi (khusus admin) */}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                className="w-full px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/40 active:bg-slate-100/80 dark:active:bg-slate-800/60 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate leading-tight">
+                      Administrasi
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      Panel khusus administrator
+                    </p>
+                  </div>
+                </div>
+
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+            )}
+          </div>
+        </section>
+
+        {/* Category 5: Kebijakan & Informasi */}
+        <section className={sectionRowClass} aria-labelledby="settings-cat-legal">
+          <div className="px-0.5 md:pt-1">
+            <h2
+              id="settings-cat-legal"
+              className="text-xs font-semibold text-slate-900 dark:text-slate-100 tracking-wide"
+            >
+              Informasi
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+              Ketentuan layanan dan privasi
+            </p>
+          </div>
+
+          <div className={groupClass}>
+            <button
+              type="button"
+              onClick={() => onOpenTerms('terms')}
+              className="w-full px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className={iconBoxClass}>
+                  <FileText className="w-4 h-4" />
+                </span>
+                <span className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  Ketentuan Layanan (Terms of Service)
+                </span>
+              </span>
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenTerms('privacy')}
+              className="w-full px-3.5 sm:px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className={iconBoxClass}>
+                  <Shield className="w-4 h-4" />
+                </span>
+                <span className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  Kebijakan Privasi (Privacy Policy)
+                </span>
+              </span>
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+            </button>
+          </div>
+        </section>
+
+        {/* Quiet unboxed footer */}
+        <footer className="pt-2 text-center text-[11px] text-slate-500 dark:text-slate-400">
+          <span className="font-semibold text-slate-700 dark:text-slate-300">DownloaderZero (DZ)</span>
+          <span className="mx-1.5 text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+          <span>Media Engine v2026.1</span>
+        </footer>
+      </div>
+    );
+  }
+
   return (
     <div className="w-full space-y-4 pb-24 pt-2">
       {/* Header */}
