@@ -341,7 +341,7 @@ export async function probeTeraboxDirectUrl(
       probeRes = await fetch(currentUrl, {
         redirect: 'manual',
         headers: buildHeaders(currentUrl, true),
-        signal: AbortSignal.timeout(4000)
+        signal: AbortSignal.timeout(6000)
       });
 
       if (probeRes.status >= 300 && probeRes.status < 400) {
@@ -376,7 +376,7 @@ export async function probeTeraboxDirectUrl(
         method: 'HEAD',
         redirect: 'follow',
         headers: buildHeaders(currentUrl, false),
-        signal: AbortSignal.timeout(3500)
+        signal: AbortSignal.timeout(5000)
       });
     }
 
@@ -495,10 +495,11 @@ async function fetchShareListPage(
     headers: {
       'User-Agent': DESKTOP_UA,
       'Accept': 'application/json, text/plain, */*',
+      'Accept-Language': 'en-US,en;q=0.9',
       ...(cookieHeader ? { Cookie: cookieHeader } : {}),
       'Referer': `${host}/sharing/link?surl=${encodeURIComponent(shorturl)}`
     },
-    signal: AbortSignal.timeout(4500)
+    signal: AbortSignal.timeout(6000)
   });
 
   if (!res.ok) {
@@ -646,21 +647,47 @@ export async function fetchTeraboxShortUrlMeta(
   const hosts = getPreferredTeraboxHosts(sourceUrl, envCookie);
 
   for (const host of hosts) {
+    let activeHost = host;
     let cookieHeader = mergeWithConfiguredCookie('', [], envCookie, Boolean(envCookie));
     let jsToken = '';
 
     try {
-      const pageRes = await fetch(`${host}/sharing/link?surl=${encodeURIComponent(baseSurl)}`, {
-        redirect: 'follow',
-        headers: {
-          'User-Agent': DESKTOP_UA,
-          'Accept': 'text/html,application/xhtml+xml',
-          'Accept-Language': 'en-US,en;q=0.9',
-          ...(cookieHeader ? { Cookie: cookieHeader } : {})
-        },
-        signal: AbortSignal.timeout(4500)
-      });
-      if (pageRes.ok) {
+      let pageUrl = `${host}/sharing/link?surl=${encodeURIComponent(baseSurl)}`;
+      let pageRes: Response | null = null;
+      for (let hop = 0; hop < 4; hop++) {
+        const isTera = isTeraboxDomainUrl(pageUrl);
+        pageRes = await fetch(pageUrl, {
+          redirect: 'manual',
+          headers: {
+            'User-Agent': DESKTOP_UA,
+            'Accept': 'text/html,application/xhtml+xml',
+            'Accept-Language': 'en-US,en;q=0.9',
+            ...(isTera && cookieHeader ? { Cookie: cookieHeader } : {})
+          },
+          signal: AbortSignal.timeout(6500)
+        });
+        if (pageRes.status >= 300 && pageRes.status < 400) {
+          const loc = pageRes.headers.get('location');
+          cookieHeader = mergeWithConfiguredCookie(
+            cookieHeader,
+            extractResponseCookies(pageRes),
+            envCookie,
+            Boolean(envCookie)
+          );
+          try { await pageRes.body?.cancel(); } catch {}
+          if (!loc) break;
+          const nextUrl = new URL(loc, pageUrl).toString();
+          if (!isSafePublicUrl(nextUrl).safe) break;
+          pageUrl = nextUrl;
+          try {
+            const u = new URL(nextUrl);
+            if (isTeraboxDomainUrl(nextUrl)) activeHost = `${u.protocol}//${u.host}`;
+          } catch {}
+          continue;
+        }
+        break;
+      }
+      if (pageRes?.ok) {
         const html = await pageRes.text();
         const extracted = extractCookiesAndToken(pageRes, html, cookieHeader, envCookie);
         cookieHeader = extracted.cookieHeader;
@@ -669,28 +696,6 @@ export async function fetchTeraboxShortUrlMeta(
     } catch {}
 
     try {
-      const infoParams = new URLSearchParams({
-        app_id: '250528',
-        web: '1',
-        channel: 'dubox',
-        clienttype: '0',
-        shorturl: infoSurl,
-        root: '1'
-      });
-      if (jsToken) {
-        infoParams.set('jsToken', jsToken);
-      }
-
-      const infoRes = await fetch(`${host}/api/shorturlinfo?${infoParams.toString()}`, {
-        headers: {
-          'User-Agent': DESKTOP_UA,
-          'Accept': 'application/json, text/plain, */*',
-          ...(cookieHeader ? { Cookie: cookieHeader } : {}),
-          'Referer': `${host}/sharing/link?surl=${encodeURIComponent(baseSurl)}`
-        },
-        signal: AbortSignal.timeout(4500)
-      });
-
       let rootList: any[] = [];
       let rootHasMore = false;
       let uk = '';
@@ -700,32 +705,59 @@ export async function fetchTeraboxShortUrlMeta(
       let randsk = '';
       let shareTitle = '';
 
-      if (infoRes.ok) {
-        const infoJson = await infoRes.json();
-        if (infoJson?.errno === 0 && Array.isArray(infoJson.list) && infoJson.list.length > 0) {
-          rootList = infoJson.list;
-          rootHasMore =
-            infoJson.has_more === 1 || infoJson.has_more === true || infoJson.list.length >= SHARE_LIST_PAGE_SIZE;
-          uk = String(infoJson.uk || '');
-          shareid = String(infoJson.shareid || '');
-          sign = String(infoJson.sign || '');
-          timestamp = String(infoJson.timestamp || '');
-          randsk = String(infoJson.randsk || '');
-          shareTitle = String(infoJson.title || '');
-          if (randsk) {
-            cookieHeader = mergeWithConfiguredCookie(
-              cookieHeader,
-              [`randsk=${encodeURIComponent(randsk)}`],
-              envCookie,
-              Boolean(envCookie)
-            );
+      const shorturlCandidates = baseSurl && infoSurl !== baseSurl ? [infoSurl, baseSurl] : [infoSurl];
+      for (const surlParam of shorturlCandidates) {
+        const infoParams = new URLSearchParams({
+          app_id: '250528',
+          web: '1',
+          channel: 'dubox',
+          clienttype: '0',
+          shorturl: surlParam,
+          root: '1'
+        });
+        if (jsToken) {
+          infoParams.set('jsToken', jsToken);
+        }
+
+        const infoRes = await fetch(`${activeHost}/api/shorturlinfo?${infoParams.toString()}`, {
+          headers: {
+            'User-Agent': DESKTOP_UA,
+            'Accept': 'application/json, text/plain, */*',
+            'Accept-Language': 'en-US,en;q=0.9',
+            ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+            'Referer': `${activeHost}/sharing/link?surl=${encodeURIComponent(baseSurl)}`
+          },
+          signal: AbortSignal.timeout(6500)
+        });
+
+        if (infoRes.ok) {
+          const infoJson = await infoRes.json();
+          if (infoJson?.errno === 0 && Array.isArray(infoJson.list) && infoJson.list.length > 0) {
+            rootList = infoJson.list;
+            rootHasMore =
+              infoJson.has_more === 1 || infoJson.has_more === true || infoJson.list.length >= SHARE_LIST_PAGE_SIZE;
+            uk = String(infoJson.uk || '');
+            shareid = String(infoJson.shareid || '');
+            sign = String(infoJson.sign || '');
+            timestamp = String(infoJson.timestamp || '');
+            randsk = String(infoJson.randsk || '');
+            shareTitle = String(infoJson.title || '');
+            if (randsk) {
+              cookieHeader = mergeWithConfiguredCookie(
+                cookieHeader,
+                [`randsk=${encodeURIComponent(randsk)}`],
+                envCookie,
+                Boolean(envCookie)
+              );
+            }
+            break;
           }
         }
       }
 
       // Fast fallback to /share/list?root=1 using unprefixed surl if shorturlinfo returned empty/error
       if (rootList.length === 0) {
-        const listRoot = await fetchShareListPage(host, baseSurl, '', 1, cookieHeader, jsToken, 1);
+        const listRoot = await fetchShareListPage(activeHost, baseSurl, '', 1, cookieHeader, jsToken, 1);
         if (listRoot.errno === 0 && listRoot.list.length > 0) {
           rootList = listRoot.list;
           rootHasMore = listRoot.hasMore;
@@ -738,7 +770,7 @@ export async function fetchTeraboxShortUrlMeta(
       if (rootList.length === 0) continue;
 
       const { files: allFiles, folderCount } = await collectAllShareFilesRecursive(
-        host,
+        activeHost,
         baseSurl,
         cookieHeader,
         jsToken,
@@ -748,7 +780,7 @@ export async function fetchTeraboxShortUrlMeta(
 
       if (allFiles.length > 0) {
         return {
-          host,
+          host: activeHost,
           surl: baseSurl,
           cookieHeader,
           jsToken,
@@ -955,12 +987,13 @@ async function tryNativeTeraboxCloud(
           method: 'POST',
           headers: {
             'User-Agent': DESKTOP_UA,
+            'Accept-Language': 'en-US,en;q=0.9',
             ...(cookieHeader ? { Cookie: cookieHeader } : {}),
             'Referer': referer,
             'Content-Type': 'application/x-www-form-urlencoded'
           },
           body: body.toString(),
-          signal: AbortSignal.timeout(5000)
+          signal: AbortSignal.timeout(7000)
         });
         if (!dlRes.ok) return [];
         const dlJson = await dlRes.json();
@@ -1098,7 +1131,7 @@ async function tryWdzoneTeraboxMirror(shareUrl: string): Promise<any[]> {
         'User-Agent': DESKTOP_UA,
         'Accept': 'application/json'
       },
-      signal: AbortSignal.timeout(4500)
+      signal: AbortSignal.timeout(6000)
     });
     if (!wdRes.ok) return [];
     const wdJson = await wdRes.json();
@@ -1276,6 +1309,10 @@ export async function scrapeTeraboxServer2(
     }
 
     if (rawItems.length === 0) {
+      const hasEnvCookie = Boolean(getConfiguredTeraboxCookie());
+      console.warn(
+        `[TeraBox S2] Empty result (cookie=${hasEnvCookie ? 'on' : 'off'}, meta=${metaInfo ? `${metaInfo.host}:${metaInfo.files.length}f` : 'null'}, authReq=${authRequired})`
+      );
       if (metaInfo && metaInfo.files.length > 0 && authRequired) {
         throw new Error(
           `Ditemukan ${metaInfo.files.length} file${metaInfo.folderCount > 0 ? ` dalam ${metaInfo.folderCount} folder` : ''}, tetapi server unduh TeraBox mewajibkan cookie sesi akun (TERABOX_COOKIE / ndus) untuk mengunduh file ini secara langsung.`

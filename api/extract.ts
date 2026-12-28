@@ -1,6 +1,11 @@
 import 'dotenv/config';
+import dns from 'dns';
+import net from 'net';
 import { extractMedia } from './_utils/scraper.ts';
 import { applySafeCorsHeaders, applyPrivateNoStoreHeaders } from '../src/services/security.ts';
+
+dns.setDefaultResultOrder?.('ipv4first');
+net.setDefaultAutoSelectFamily?.(false);
 
 export default async function handler(req: any, res: any) {
   applySafeCorsHeaders(req, res, 'GET, POST, OPTIONS', 'Content-Type');
