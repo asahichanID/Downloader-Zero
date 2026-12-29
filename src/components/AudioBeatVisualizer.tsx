@@ -31,6 +31,17 @@ function isSameOriginUrl(rawUrl?: string | null): boolean {
   }
 }
 
+/**
+ * Must be called synchronously inside a user click/tap gesture so mobile Safari
+ * and Chrome allow Web Audio API to enter 'running' state without muting audio.
+ */
+export function unlockSharedAudioContext(): void {
+  const ctx = getOrCreateAudioCtx();
+  if (ctx && ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
+}
+
 function connectAnalyserSafely(
   el: HTMLMediaElement,
   srcUrl?: string | null
@@ -43,7 +54,11 @@ function connectAnalyserSafely(
     return null;
   }
   const ctx = getOrCreateAudioCtx();
-  if (!ctx) return null;
+  // CRITICAL: Never route an <audio>/<video> through a suspended AudioContext
+  // because browsers output complete silence while the context is suspended!
+  if (!ctx || ctx.state !== 'running') {
+    return null;
+  }
   try {
     const source = ctx.createMediaElementSource(el);
     const analyser = ctx.createAnalyser();

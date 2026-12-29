@@ -35,7 +35,7 @@ import {
   parseDurationString,
   formatPlayerTime
 } from '../utils/directStream.ts';
-import { useAudioBeatVisualizer, EqualizerBars } from './AudioBeatVisualizer.tsx';
+import { useAudioBeatVisualizer, EqualizerBars, unlockSharedAudioContext } from './AudioBeatVisualizer.tsx';
 
 interface YouTubeMusicPreviewProps {
   media: MediaMetadata;
@@ -98,8 +98,9 @@ export const YouTubeMusicPreview: React.FC<YouTubeMusicPreviewProps> = React.mem
   const [videoRetryCount, setVideoRetryCount] = useState<number>(0);
 
   // Stream failover state for Foto-mode standalone audio
-  const [audioStreamMode, setAudioStreamMode] = useState<'direct' | 'proxy'>('direct');
+  const [audioStreamMode, setAudioStreamMode] = useState<'direct' | 'refreshed' | 'proxy'>('direct');
   const [audioCandidateIdx, setAudioCandidateIdx] = useState<number>(0);
+  const [audioRetryCount, setAudioRetryCount] = useState<number>(0);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -157,6 +158,9 @@ export const YouTubeMusicPreview: React.FC<YouTubeMusicPreviewProps> = React.mem
     if (audioStreamMode === 'direct' && directCandidates[audioCandidateIdx]) {
       return directCandidates[audioCandidateIdx];
     }
+    if (audioStreamMode === 'refreshed' && refreshedDirectUrl) {
+      return refreshedDirectUrl;
+    }
     return proxyFallbackUrl;
   })();
 
@@ -187,6 +191,7 @@ export const YouTubeMusicPreview: React.FC<YouTubeMusicPreviewProps> = React.mem
     setShowFastHint(false);
     setDirectCandidateIdx(0);
     setAudioCandidateIdx(0);
+    setAudioRetryCount(0);
     setRefreshedDirectUrl('');
     setVideoRetryCount(0);
     setVideoStreamMode(directCandidates.length > 0 ? 'direct' : 'proxy');
@@ -400,22 +405,77 @@ export const YouTubeMusicPreview: React.FC<YouTubeMusicPreviewProps> = React.mem
     setPlaybackError(true);
   };
 
-  const advanceAudioFallback = () => {
+  const advanceAudioFallback = (reason: 'error' | 'timeout' = 'error') => {
+    clearTimers();
     const aEl = audioRef.current;
-    if (aEl && aEl.currentTime > 0 && !isNaN(aEl.currentTime)) {
+    if (aEl && aEl.currentTime > 0 && Number.isFinite(aEl.currentTime)) {
       savedTimeRef.current = aEl.currentTime;
     }
-    if (aEl && !aEl.paused) {
+    // Always preserve resume intent if user had tried to play
+    if (reason === 'timeout' || isBuffering || isPlaying || (aEl && !aEl.paused)) {
       shouldResumeRef.current = true;
     }
+    if (reason === 'timeout' && activeAudioUrl && audioStreamMode !== 'proxy') {
+      markHostSlowForDirectPreview(activeAudioUrl);
+    }
     if (audioStreamMode === 'direct' && audioCandidateIdx + 1 < directCandidates.length) {
+      setIsBuffering(true);
       setAudioCandidateIdx((i) => i + 1);
+      setAudioRetryCount(0);
+      return;
+    }
+    if (audioStreamMode === 'direct' && onRefreshPreviewUrl && !isRefreshingRef.current && reason === 'error') {
+      isRefreshingRef.current = true;
+      setIsBuffering(true);
+      void onRefreshPreviewUrl()
+        .then((fresh) => {
+          if (
+            fresh &&
+            isDirectCdnVideoUrl(fresh) &&
+            !isSignedUrlExpired(fresh) &&
+            !isHostKnownSlowForDirectPreview(fresh)
+          ) {
+            setRefreshedDirectUrl(fresh.trim());
+            setAudioStreamMode('refreshed');
+            setAudioRetryCount(0);
+          } else if (proxyFallbackUrl) {
+            setAudioStreamMode('proxy');
+            setAudioRetryCount(0);
+          } else {
+            shouldResumeRef.current = false;
+            setIsBuffering(false);
+            setIsPlaying(false);
+            setPlaybackError(true);
+          }
+        })
+        .catch(() => {
+          if (proxyFallbackUrl) {
+            setAudioStreamMode('proxy');
+            setAudioRetryCount(0);
+          } else {
+            shouldResumeRef.current = false;
+            setIsBuffering(false);
+            setIsPlaying(false);
+            setPlaybackError(true);
+          }
+        })
+        .finally(() => {
+          isRefreshingRef.current = false;
+        });
       return;
     }
     if (audioStreamMode !== 'proxy' && proxyFallbackUrl) {
+      setIsBuffering(true);
       setAudioStreamMode('proxy');
+      setAudioRetryCount(0);
       return;
     }
+    if (audioRetryCount < 1 && activeAudioUrl) {
+      setIsBuffering(true);
+      setAudioRetryCount((c) => c + 1);
+      return;
+    }
+    shouldResumeRef.current = false;
     setIsBuffering(false);
     setIsPlaying(false);
     setPlaybackError(true);
@@ -423,21 +483,62 @@ export const YouTubeMusicPreview: React.FC<YouTubeMusicPreviewProps> = React.mem
 
   // Playback control handlers
   const handleTogglePlay = () => {
+    // Unlock AudioContext synchronously on user tap so audio is NEVER muted
+    unlockSharedAudioContext();
     const el = getActiveMediaEl();
     if (!el) return;
+
+    // Ignore spam taps while already actively loading/buffering (failover timer handles stalls)
+    if (isBuffering && !isPlaying) {
+      return;
+    }
+
     setPlaybackError(false);
+
     if (el.paused) {
-      setIsBuffering(el.readyState < 2);
-      el.play().catch(() => {
-        setIsBuffering(false);
-        setIsPlaying(false);
+      // ALWAYS show spinner immediately until onPlaying fires (never sit dead on Play click)
+      shouldResumeRef.current = true;
+      setIsBuffering(true);
+      clearTimers();
+
+      // If previous attempt failed or nothing loaded, kick the loader cleanly
+      if (el.networkState === HTMLMediaElement.NETWORK_EMPTY || el.error) {
+        try {
+          el.load();
+        } catch {}
+      }
+
+      // Fast 3.5s stall guard so slow/blocked streams auto-switch to fallback immediately
+      stallTimerRef.current = setTimeout(() => {
+        const activeEl = getActiveMediaEl();
+        if (activeEl && activeEl.paused && shouldResumeRef.current) {
+          if (viewMode === 'video') {
+            advanceVideoFallback('timeout');
+          } else {
+            advanceAudioFallback('timeout');
+          }
+        } else if (activeEl && activeEl.readyState < 2 && shouldResumeRef.current) {
+          if (viewMode === 'video') {
+            advanceVideoFallback('timeout');
+          } else {
+            advanceAudioFallback('timeout');
+          }
+        }
+      }, 3500);
+
+      el.play().catch((err: any) => {
+        // Ignore AbortError caused by rapid source swap
+        if (err?.name === 'AbortError') return;
         if (viewMode === 'video') {
           advanceVideoFallback('error');
         } else {
-          advanceAudioFallback();
+          advanceAudioFallback('error');
         }
       });
     } else {
+      clearTimers();
+      shouldResumeRef.current = false;
+      setIsBuffering(false);
       el.pause();
     }
   };
@@ -968,10 +1069,16 @@ export const YouTubeMusicPreview: React.FC<YouTubeMusicPreviewProps> = React.mem
 
       {/* Hidden standalone <audio> element used strictly in Foto mode */}
       <audio
+        key={`${audioStreamMode}-${audioCandidateIdx}-${audioRetryCount}-${activeAudioUrl.slice(-18)}`}
         ref={audioRef}
         src={activeAudioUrl || undefined}
-        preload="metadata"
+        preload="auto"
         className="hidden"
+        onLoadStart={() => {
+          if (viewMode === 'foto' && shouldResumeRef.current) {
+            setIsBuffering(true);
+          }
+        }}
         onLoadedMetadata={(e) => {
           const a = e.currentTarget;
           const safeDur = getFiniteMediaDuration(a, metaDurationSec);
@@ -982,29 +1089,47 @@ export const YouTubeMusicPreview: React.FC<YouTubeMusicPreviewProps> = React.mem
             } catch {}
           }
           if (viewMode === 'foto' && shouldResumeRef.current) {
-            shouldResumeRef.current = false;
-            a.play().catch(() => {
-              setIsBuffering(false);
-              setIsPlaying(false);
+            a.play().catch((err: any) => {
+              if (err?.name === 'AbortError') return;
+              advanceAudioFallback('error');
             });
           }
         }}
-        onCanPlay={() => {
-          if (viewMode === 'foto') setIsBuffering(false);
+        onCanPlay={(e) => {
+          if (viewMode !== 'foto') return;
+          clearTimers();
+          if (shouldResumeRef.current && e.currentTarget.paused) {
+            e.currentTarget.play().catch((err: any) => {
+              if (err?.name === 'AbortError') return;
+              advanceAudioFallback('error');
+            });
+          } else {
+            setIsBuffering(false);
+          }
         }}
         onPlaying={() => {
           if (viewMode === 'foto') {
+            clearTimers();
+            shouldResumeRef.current = false;
             setIsBuffering(false);
             setPlaybackError(false);
             setIsPlaying(true);
           }
         }}
         onPause={() => {
-          if (viewMode === 'foto') setIsPlaying(false);
+          if (viewMode === 'foto') {
+            setIsPlaying(false);
+            if (!shouldResumeRef.current) {
+              setIsBuffering(false);
+            }
+          }
         }}
         onEnded={() => {
           if (viewMode === 'foto') {
+            clearTimers();
+            shouldResumeRef.current = false;
             setIsPlaying(false);
+            setIsBuffering(false);
             setCurrentTime(0);
             savedTimeRef.current = 0;
           }
@@ -1027,11 +1152,20 @@ export const YouTubeMusicPreview: React.FC<YouTubeMusicPreviewProps> = React.mem
           }
         }}
         onWaiting={() => {
-          if (viewMode === 'foto' && isPlaying) setIsBuffering(true);
+          if (viewMode === 'foto' && (isPlaying || shouldResumeRef.current)) {
+            setIsBuffering(true);
+          }
         }}
         onError={() => {
-          if (viewMode === 'foto' && activeAudioUrl) {
-            advanceAudioFallback();
+          if (viewMode === 'foto' && activeAudioUrl && (shouldResumeRef.current || isPlaying || isBuffering)) {
+            advanceAudioFallback('error');
+          } else if (viewMode === 'foto') {
+            // Silently switch to next candidate in background before user even clicks Play
+            if (audioStreamMode === 'direct' && audioCandidateIdx + 1 < directCandidates.length) {
+              setAudioCandidateIdx((i) => i + 1);
+            } else if (audioStreamMode !== 'proxy' && proxyFallbackUrl) {
+              setAudioStreamMode('proxy');
+            }
           }
         }}
       />

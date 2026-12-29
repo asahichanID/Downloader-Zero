@@ -970,52 +970,54 @@ export default async function handler(req: any, res: any) {
         }
       }
 
-      // Fetch Cover Art buffer if cover URL is provided
-      const coverUrl = metaCover;
-      let coverBuffer: Buffer | null = null;
-      let coverMime = 'image/jpeg';
-      if (coverUrl && typeof coverUrl === 'string' && coverUrl.startsWith('http')) {
-        try {
-          const cRes = await fetch(coverUrl, { signal: AbortSignal.timeout(7000) });
-          if (cRes.ok) {
-            coverBuffer = Buffer.from(await cRes.arrayBuffer());
-            coverMime = cRes.headers.get('content-type') || 'image/jpeg';
-          }
-        } catch (covErr) {
-          console.warn('[Spotify Download] Cover image download notice:', covErr);
-        }
-      }
-
-      // Embed ID3 tags (Title, Artist, Album, Genre, Year, Cover Art)
-      const tags: any = {
-        title: metaTitle || 'Spotify Track',
-        artist: metaArtist || 'Spotify Artist',
-        album: metaAlbum || 'Spotify Music',
-        genre: ((query.genre || req.query?.genre || 'Pop') as string),
-        year: (metaYear || new Date().getFullYear().toString()).slice(0, 4),
-        comment: {
-          language: 'eng',
-          text: 'Downloaded with DownloaderZero'
-        }
-      };
-
-      if (coverBuffer) {
-        tags.image = {
-          mime: coverMime,
-          type: { id: 3, name: 'front cover' },
-          description: 'Album Cover Art',
-          imageBuffer: coverBuffer
-        };
-      }
-
+      // Only fetch cover art and embed ID3 tags on actual file downloads (skip for inline preview to start instantly)
       let finalMp3Buffer: Buffer = rawAudioBuffer;
-      try {
-        const tagged = NodeID3.write(tags, rawAudioBuffer);
-        if (Buffer.isBuffer(tagged) && tagged.length > 0) {
-          finalMp3Buffer = tagged;
+      if (!isInline) {
+        const coverUrl = metaCover;
+        let coverBuffer: Buffer | null = null;
+        let coverMime = 'image/jpeg';
+        if (coverUrl && typeof coverUrl === 'string' && coverUrl.startsWith('http')) {
+          try {
+            const cRes = await fetch(coverUrl, { signal: AbortSignal.timeout(7000) });
+            if (cRes.ok) {
+              coverBuffer = Buffer.from(await cRes.arrayBuffer());
+              coverMime = cRes.headers.get('content-type') || 'image/jpeg';
+            }
+          } catch (covErr) {
+            console.warn('[Spotify Download] Cover image download notice:', covErr);
+          }
         }
-      } catch (id3Err) {
-        console.error('[Spotify Download] ID3 tagging failed, streaming raw audio:', id3Err);
+
+        // Embed ID3 tags (Title, Artist, Album, Genre, Year, Cover Art)
+        const tags: any = {
+          title: metaTitle || 'Spotify Track',
+          artist: metaArtist || 'Spotify Artist',
+          album: metaAlbum || 'Spotify Music',
+          genre: ((query.genre || req.query?.genre || 'Pop') as string),
+          year: (metaYear || new Date().getFullYear().toString()).slice(0, 4),
+          comment: {
+            language: 'eng',
+            text: 'Downloaded with DownloaderZero'
+          }
+        };
+
+        if (coverBuffer) {
+          tags.image = {
+            mime: coverMime,
+            type: { id: 3, name: 'front cover' },
+            description: 'Album Cover Art',
+            imageBuffer: coverBuffer
+          };
+        }
+
+        try {
+          const tagged = NodeID3.write(tags, rawAudioBuffer);
+          if (Buffer.isBuffer(tagged) && tagged.length > 0) {
+            finalMp3Buffer = tagged;
+          }
+        } catch (id3Err) {
+          console.error('[Spotify Download] ID3 tagging failed, streaming raw audio:', id3Err);
+        }
       }
 
       // Store in process cache and schedule 15-second purge

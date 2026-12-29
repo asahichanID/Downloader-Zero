@@ -16,7 +16,7 @@ import {
   Disc3
 } from 'lucide-react';
 import type { MediaMetadata, MediaFormat, AudioTrack, ServerMode } from '../types/index.ts';
-import { useAudioBeatVisualizer, EqualizerBars } from './AudioBeatVisualizer.tsx';
+import { useAudioBeatVisualizer, EqualizerBars, unlockSharedAudioContext } from './AudioBeatVisualizer.tsx';
 import { getFiniteMediaDuration, parseDurationString, formatPlayerTime } from '../utils/directStream.ts';
 
 interface SpotifyMusicPreviewProps {
@@ -91,10 +91,21 @@ export const SpotifyMusicPreview: React.FC<SpotifyMusicPreviewProps> = React.mem
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [playbackError, setPlaybackError] = useState<boolean>(false);
   const [useProxyFallback, setUseProxyFallback] = useState<boolean>(false);
+  const [audioRetryCount, setAudioRetryCount] = useState<number>(0);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const lastTriggerRef = useRef<number>(spotifyPlayTrigger);
   const pendingAutoPlayRef = useRef<boolean>(false);
+  const stallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearStallTimer = () => {
+    if (stallTimerRef.current) {
+      clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearStallTimer(), []);
 
   const buildInlineProxyUrl = (rawUrl: string, filename: string, track?: AudioTrack) => {
     if (!rawUrl || !rawUrl.startsWith('http')) return '';
@@ -137,7 +148,10 @@ export const SpotifyMusicPreview: React.FC<SpotifyMusicPreviewProps> = React.mem
 
   // Reset playback cleanly when active track changes
   useEffect(() => {
+    clearStallTimer();
+    pendingAutoPlayRef.current = false;
     setUseProxyFallback(false);
+    setAudioRetryCount(0);
     setPlaybackError(false);
     setCurrentTime(0);
     setDuration(isPreviewClip ? 30 : safeMetaDur);
@@ -178,22 +192,70 @@ export const SpotifyMusicPreview: React.FC<SpotifyMusicPreviewProps> = React.mem
     }
   }, [isPlaylist, spotifyPlayTrigger]);
 
+  const triggerFallbackOrFail = () => {
+    clearStallTimer();
+    if (!useProxyFallback && canonicalTrackProxyUrl && canonicalTrackProxyUrl !== activeAudioUrl) {
+      pendingAutoPlayRef.current = true;
+      setIsBuffering(true);
+      setUseProxyFallback(true);
+      setAudioRetryCount(0);
+      return;
+    }
+    if (audioRetryCount < 1 && activeAudioUrl) {
+      pendingAutoPlayRef.current = true;
+      setIsBuffering(true);
+      setAudioRetryCount((c) => c + 1);
+      return;
+    }
+    pendingAutoPlayRef.current = false;
+    setIsBuffering(false);
+    setIsPlaying(false);
+    setPlaybackError(true);
+  };
+
   const handleTogglePlay = () => {
+    // Unlock AudioContext synchronously on user tap so audio is NEVER muted
+    unlockSharedAudioContext();
     const el = audioRef.current;
     if (!el || !activeAudioUrl) return;
+
+    // Ignore spam taps while already loading/buffering (failover timer handles stalls)
+    if (isBuffering && !isPlaying) {
+      return;
+    }
+
     setPlaybackError(false);
+
     if (el.paused) {
-      setIsBuffering(el.readyState < 2);
-      el.play().catch(() => {
-        setIsBuffering(false);
-        setIsPlaying(false);
-        if (!useProxyFallback && canonicalTrackProxyUrl && canonicalTrackProxyUrl !== activeAudioUrl) {
-          setUseProxyFallback(true);
-        } else {
-          setPlaybackError(true);
+      // ALWAYS show spinner immediately on Play click until onPlaying fires
+      pendingAutoPlayRef.current = true;
+      setIsBuffering(true);
+      clearStallTimer();
+
+      if (el.networkState === HTMLMediaElement.NETWORK_EMPTY || el.error) {
+        try {
+          el.load();
+        } catch {}
+      }
+
+      // Fast failover timer (3.5s on direct clip, 14s on full proxy stream)
+      stallTimerRef.current = setTimeout(() => {
+        const cur = audioRef.current;
+        if (cur && (cur.paused || cur.readyState < 2) && pendingAutoPlayRef.current) {
+          if (!useProxyFallback && canonicalTrackProxyUrl && canonicalTrackProxyUrl !== activeAudioUrl) {
+            triggerFallbackOrFail();
+          }
         }
+      }, !useProxyFallback && directPreviewUrl ? 3500 : 14000);
+
+      el.play().catch((err: any) => {
+        if (err?.name === 'AbortError') return;
+        triggerFallbackOrFail();
       });
     } else {
+      clearStallTimer();
+      pendingAutoPlayRef.current = false;
+      setIsBuffering(false);
       el.pause();
     }
   };
@@ -401,38 +463,59 @@ export const SpotifyMusicPreview: React.FC<SpotifyMusicPreviewProps> = React.mem
 
       {/* Hidden standalone <audio> element */}
       <audio
-        key={`${activeTrack?.id || media.id}-${useProxyFallback ? 'proxy' : 'direct'}`}
+        key={`${activeTrack?.id || media.id}-${useProxyFallback ? 'proxy' : 'direct'}-${audioRetryCount}`}
         ref={audioRef}
         src={activeAudioUrl || undefined}
-        preload="metadata"
+        preload="auto"
         className="hidden"
+        onLoadStart={() => {
+          if (pendingAutoPlayRef.current) {
+            setIsBuffering(true);
+          }
+        }}
         onLoadedMetadata={(e) => {
           const safeDur = getFiniteMediaDuration(e.currentTarget, isPreviewClip ? 30 : safeMetaDur);
           if (safeDur > 0) setDuration(safeDur);
+          if (pendingAutoPlayRef.current && e.currentTarget.paused) {
+            e.currentTarget.play().catch((err: any) => {
+              if (err?.name === 'AbortError') return;
+              triggerFallbackOrFail();
+            });
+          }
         }}
         onDurationChange={(e) => {
           const safeDur = getFiniteMediaDuration(e.currentTarget, 0);
           if (safeDur > 0) setDuration(safeDur);
         }}
-        onCanPlay={() => {
-          setIsBuffering(false);
-          if (pendingAutoPlayRef.current && audioRef.current) {
-            pendingAutoPlayRef.current = false;
-            audioRef.current.play().catch(() => {
-              setIsBuffering(false);
-              setIsPlaying(false);
+        onCanPlay={(e) => {
+          clearStallTimer();
+          if (pendingAutoPlayRef.current && e.currentTarget.paused) {
+            e.currentTarget.play().catch((err: any) => {
+              if (err?.name === 'AbortError') return;
+              triggerFallbackOrFail();
             });
+          } else {
+            setIsBuffering(false);
           }
         }}
         onPlaying={() => {
+          clearStallTimer();
           pendingAutoPlayRef.current = false;
           setIsBuffering(false);
           setPlaybackError(false);
           setIsPlaying(true);
         }}
-        onPause={() => setIsPlaying(false)}
-        onEnded={() => {
+        onPause={() => {
           setIsPlaying(false);
+          if (!pendingAutoPlayRef.current) {
+            setIsBuffering(false);
+          }
+        }}
+        onEnded={() => {
+          clearStallTimer();
+          pendingAutoPlayRef.current = false;
+          setIsPlaying(false);
+          setIsBuffering(false);
           setCurrentTime(0);
         }}
         onTimeUpdate={(e) => {
@@ -445,16 +528,15 @@ export const SpotifyMusicPreview: React.FC<SpotifyMusicPreviewProps> = React.mem
           }
         }}
         onWaiting={() => {
-          if (isPlaying) setIsBuffering(true);
+          if (isPlaying || pendingAutoPlayRef.current) {
+            setIsBuffering(true);
+          }
         }}
         onError={() => {
-          if (!useProxyFallback && canonicalTrackProxyUrl && canonicalTrackProxyUrl !== activeAudioUrl) {
+          if (pendingAutoPlayRef.current || isPlaying || isBuffering) {
+            triggerFallbackOrFail();
+          } else if (!useProxyFallback && canonicalTrackProxyUrl && canonicalTrackProxyUrl !== activeAudioUrl) {
             setUseProxyFallback(true);
-          } else {
-            pendingAutoPlayRef.current = false;
-            setIsBuffering(false);
-            setIsPlaying(false);
-            setPlaybackError(true);
           }
         }}
       />
