@@ -217,6 +217,62 @@ export default function App() {
   const isLoadingRef = useRef<boolean>(isLoading);
   isLoadingRef.current = isLoading;
   const activeDownloadInFlightRef = useRef<boolean>(false);
+  const activeDownloadAbortRef = useRef<AbortController | null>(null);
+  const isDownloadAbortError = (err: unknown): boolean => {
+    if (!err || typeof err !== 'object') return false;
+    const e = err as { name?: string; message?: string };
+    return e.name === 'AbortError' || /cancelled|aborted by user/i.test(String(e.message || ''));
+  };
+  const createAbortError = (): Error => {
+    const err = new Error('Unduhan dibatalkan.');
+    err.name = 'AbortError';
+    return err;
+  };
+  const beginDownloadAbortController = (): AbortController => {
+    if (activeDownloadAbortRef.current) {
+      try {
+        activeDownloadAbortRef.current.abort();
+      } catch {}
+    }
+    const ctrl = new AbortController();
+    activeDownloadAbortRef.current = ctrl;
+    return ctrl;
+  };
+  const handleCancelDownload = useCallback(() => {
+    const ctrl = activeDownloadAbortRef.current;
+    activeDownloadAbortRef.current = null;
+    activeDownloadInFlightRef.current = false;
+    if (ctrl) {
+      try {
+        ctrl.abort();
+      } catch {}
+    }
+    setTeraboxFileStatuses((prev) => {
+      const next: Record<string, 'downloading' | 'done' | 'error'> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (v !== 'downloading') next[k] = v;
+      }
+      return next;
+    });
+    setSpotifyTrackStatuses((prev) => {
+      const next: Record<string, 'downloading' | 'done' | 'error'> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (v !== 'downloading') next[k] = v;
+      }
+      return next;
+    });
+    setPhotoDownloadStatuses((prev) => {
+      const next: Record<number, 'downloading' | 'done' | 'error'> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (v !== 'downloading') next[Number(k)] = v;
+      }
+      return next;
+    });
+    setDownloadProgress(0);
+    setDownloadStatusText('');
+    setErrorMessage(null);
+    setBerandaStage('preview');
+  }, []);
   const lastHandledClipboardRef = useRef<string>('');
   const urlRef = useRef<string>(url);
   urlRef.current = url;
@@ -1107,128 +1163,167 @@ export default function App() {
       endPct?: number;
       onProgress?: (pct: number) => void;
       onStatusText?: (text: string) => void;
+      signal?: AbortSignal;
     }
   ): Promise<Blob> => {
     const startPct = options?.startPct ?? 12;
     const endPct = options?.endPct ?? 97;
     const onProgress = options?.onProgress;
     const onStatusText = options?.onStatusText;
+    const externalSignal = options?.signal;
     const mimeType = getMimeTypeForExtension(expectedExt);
     const normalizedExt = expectedExt.toLowerCase().replace(/^\./, '');
 
+    if (externalSignal?.aborted) {
+      throw createAbortError();
+    }
+
     const attemptDownload = async (attemptHref: string): Promise<Blob> => {
-      const headerAbort = new AbortController();
+      const reqAbort = new AbortController();
       let didTimeoutHeader = false;
+      const onExternalAbort = () => {
+        try {
+          reqAbort.abort();
+        } catch {}
+      };
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          throw createAbortError();
+        }
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
       const headerTimer = window.setTimeout(() => {
         didTimeoutHeader = true;
-        headerAbort.abort();
+        reqAbort.abort();
       }, 22000);
 
-      let res: Response;
       try {
-        res = await fetch(attemptHref, { credentials: 'same-origin', signal: headerAbort.signal });
-      } catch (fetchErr: any) {
-        window.clearTimeout(headerTimer);
-        if (didTimeoutHeader) {
-          throw Object.assign(
-            new Error('Server sumber lambat merespon. Mencoba jalur alternatif...'),
-            { httpStatus: 504, isClientHeaderTimeout: true }
-          );
+        let res: Response;
+        try {
+          res = await fetch(attemptHref, { credentials: 'same-origin', signal: reqAbort.signal });
+        } catch (fetchErr: any) {
+          window.clearTimeout(headerTimer);
+          if (externalSignal?.aborted) {
+            throw createAbortError();
+          }
+          if (didTimeoutHeader) {
+            throw Object.assign(
+              new Error('Server sumber lambat merespon. Mencoba jalur alternatif...'),
+              { httpStatus: 504, isClientHeaderTimeout: true }
+            );
+          }
+          throw fetchErr;
         }
-        throw fetchErr;
-      }
-      window.clearTimeout(headerTimer);
+        window.clearTimeout(headerTimer);
 
-      const rawCt = (res.headers.get('content-type') || '').toLowerCase();
+        const rawCt = (res.headers.get('content-type') || '').toLowerCase();
 
-      if (!res.ok) {
-        let serverMsg = `Gagal mengunduh berkas dari server (HTTP ${res.status}).`;
+        if (!res.ok) {
+          let serverMsg = `Gagal mengunduh berkas dari server (HTTP ${res.status}).`;
+          if (rawCt.includes('application/json')) {
+            try {
+              const errJson = await res.json();
+              if (errJson?.error) serverMsg = String(errJson.error);
+            } catch {}
+          }
+          throw Object.assign(new Error(serverMsg), { httpStatus: res.status });
+        }
+
+        if (rawCt.includes('text/html') || rawCt.includes('application/xhtml+xml')) {
+          throw Object.assign(new Error('Respon server berupa halaman HTML, bukan berkas media asli. Silakan coba lagi.'), { retryable: true });
+        }
         if (rawCt.includes('application/json')) {
+          let jsonErrMsg = 'Server mengembalikan data JSON, bukan berkas media.';
           try {
             const errJson = await res.json();
-            if (errJson?.error) serverMsg = String(errJson.error);
+            if (errJson?.error) jsonErrMsg = String(errJson.error);
           } catch {}
+          throw Object.assign(new Error(jsonErrMsg), { retryable: true });
         }
-        throw Object.assign(new Error(serverMsg), { httpStatus: res.status });
-      }
 
-      if (rawCt.includes('text/html') || rawCt.includes('application/xhtml+xml')) {
-        throw Object.assign(new Error('Respon server berupa halaman HTML, bukan berkas media asli. Silakan coba lagi.'), { retryable: true });
-      }
-      if (rawCt.includes('application/json')) {
-        let jsonErrMsg = 'Server mengembalikan data JSON, bukan berkas media.';
-        try {
-          const errJson = await res.json();
-          if (errJson?.error) jsonErrMsg = String(errJson.error);
-        } catch {}
-        throw Object.assign(new Error(jsonErrMsg), { retryable: true });
-      }
+        const contentLen = Number(res.headers.get('content-length') || 0);
+        const reader = res.body?.getReader();
 
-      const contentLen = Number(res.headers.get('content-length') || 0);
-      const reader = res.body?.getReader();
-
-      if (!reader) {
-        const fallbackBuf = new Uint8Array(await res.arrayBuffer());
-        if (fallbackBuf.byteLength < 256) {
-          throw Object.assign(new Error('Berkas media dari server kosong atau rusak.'), { retryable: true });
+        if (!reader) {
+          const fallbackBuf = new Uint8Array(await res.arrayBuffer());
+          if (externalSignal?.aborted) throw createAbortError();
+          if (fallbackBuf.byteLength < 256) {
+            throw Object.assign(new Error('Berkas media dari server kosong atau rusak.'), { retryable: true });
+          }
+          const errSig = isChunkHtmlOrJsonError(fallbackBuf);
+          if (errSig) throw Object.assign(new Error(errSig), { retryable: true });
+          const rawBlob = new Blob([fallbackBuf], { type: mimeType });
+          return normalizedExt === 'mp4' ? await ensureFaststartMp4Blob(rawBlob) : rawBlob;
         }
-        const errSig = isChunkHtmlOrJsonError(fallbackBuf);
-        if (errSig) throw Object.assign(new Error(errSig), { retryable: true });
-        const rawBlob = new Blob([fallbackBuf], { type: mimeType });
-        return normalizedExt === 'mp4' ? await ensureFaststartMp4Blob(rawBlob) : rawBlob;
-      }
 
-      const chunks: BlobPart[] = [];
-      let received = 0;
-      let checkedFirstChunk = false;
+        const chunks: BlobPart[] = [];
+        let received = 0;
+        let checkedFirstChunk = false;
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value || value.byteLength === 0) continue;
-
-        if (!checkedFirstChunk) {
-          checkedFirstChunk = true;
-          const errSig = isChunkHtmlOrJsonError(value);
-          if (errSig) {
+        while (true) {
+          if (externalSignal?.aborted) {
             try { await reader.cancel(); } catch {}
-            throw Object.assign(new Error(errSig), { retryable: true });
+            throw createAbortError();
+          }
+          const { done, value } = await reader.read();
+          if (externalSignal?.aborted) {
+            try { await reader.cancel(); } catch {}
+            throw createAbortError();
+          }
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+
+          if (!checkedFirstChunk) {
+            checkedFirstChunk = true;
+            const errSig = isChunkHtmlOrJsonError(value);
+            if (errSig) {
+              try { await reader.cancel(); } catch {}
+              throw Object.assign(new Error(errSig), { retryable: true });
+            }
+          }
+
+          chunks.push(value);
+          received += value.byteLength;
+
+          if (onProgress) {
+            if (contentLen > 0) {
+              const ratio = Math.min(1, received / contentLen);
+              onProgress(Math.round(startPct + ratio * (endPct - startPct)));
+            } else {
+              const approxRatio = 1 - Math.exp(-received / (4 * 1024 * 1024));
+              onProgress(Math.round(startPct + approxRatio * (endPct - startPct)));
+            }
+          }
+          if (onStatusText) {
+            if (contentLen > 0) {
+              const pctVal = Math.min(99, Math.round((received / contentLen) * 100));
+              onStatusText(`Mengunduh berkas asli... ${pctVal}% (${formatBytes(received)})`);
+            } else {
+              onStatusText(`Mengunduh berkas asli... ${formatBytes(received)}`);
+            }
           }
         }
 
-        chunks.push(value);
-        received += value.byteLength;
-
-        if (onProgress) {
-          if (contentLen > 0) {
-            const ratio = Math.min(1, received / contentLen);
-            onProgress(Math.round(startPct + ratio * (endPct - startPct)));
-          } else {
-            const approxRatio = 1 - Math.exp(-received / (4 * 1024 * 1024));
-            onProgress(Math.round(startPct + approxRatio * (endPct - startPct)));
-          }
+        if (received < 256) {
+          throw Object.assign(new Error('Berkas media dari server kosong atau tidak lengkap.'), { retryable: true });
         }
-        if (onStatusText) {
-          if (contentLen > 0) {
-            const pctVal = Math.min(99, Math.round((received / contentLen) * 100));
-            onStatusText(`Mengunduh berkas asli... ${pctVal}% (${formatBytes(received)})`);
-          } else {
-            onStatusText(`Mengunduh berkas asli... ${formatBytes(received)}`);
-          }
+
+        const rawBlob = new Blob(chunks, { type: mimeType });
+        return normalizedExt === 'mp4' ? await ensureFaststartMp4Blob(rawBlob) : rawBlob;
+      } finally {
+        window.clearTimeout(headerTimer);
+        if (externalSignal) {
+          externalSignal.removeEventListener('abort', onExternalAbort);
         }
       }
-
-      if (received < 256) {
-        throw Object.assign(new Error('Berkas media dari server kosong atau tidak lengkap.'), { retryable: true });
-      }
-
-      const rawBlob = new Blob(chunks, { type: mimeType });
-      return normalizedExt === 'mp4' ? await ensureFaststartMp4Blob(rawBlob) : rawBlob;
     };
 
     const maxAttempts = 2;
     let lastError: any = null;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (externalSignal?.aborted) {
+        throw createAbortError();
+      }
       try {
         let targetHref = downloadHref;
         if (attempt > 0) {
@@ -1239,6 +1334,9 @@ export default function App() {
         }
         return await attemptDownload(targetHref);
       } catch (err: any) {
+        if (externalSignal?.aborted || isDownloadAbortError(err)) {
+          throw createAbortError();
+        }
         lastError = err;
         const status = Number(err?.httpStatus || 0);
         const isServer504Timeout = status === 504 && !err?.isClientHeaderTimeout;
@@ -2417,6 +2515,8 @@ export default function App() {
     if (!preparedDownload || filesToDownload.length === 0 || activeDownloadInFlightRef.current) return;
     const { media } = preparedDownload;
     activeDownloadInFlightRef.current = true;
+    const abortCtrl = beginDownloadAbortController();
+    const { signal } = abortCtrl;
     setErrorMessage(null);
     setBerandaStage('downloading');
     setDownloadProgress(8);
@@ -2427,6 +2527,7 @@ export default function App() {
         let totalTbBytes = 0;
 
         for (let i = 0; i < filesToDownload.length; i++) {
+          if (signal.aborted) throw createAbortError();
           const tbFile = filesToDownload[i];
           const sliceStart = Math.round((i / filesToDownload.length) * 80) + 10;
           const sliceEnd = Math.round(((i + 1) / filesToDownload.length) * 80) + 10;
@@ -2454,7 +2555,9 @@ export default function App() {
           const tbBlob = await fetchVerifiedMediaBlob(downloadHref, tbFile.extension || 'mp4', {
             startPct: sliceStart,
             endPct: sliceEnd,
+            signal,
             onProgress: (pct) => {
+              if (signal.aborted) return;
               tbPct = pct;
               setDownloadProgress(pct);
               showDownloadProgressNotification({
@@ -2466,6 +2569,7 @@ export default function App() {
               });
             },
             onStatusText: (text) => {
+              if (signal.aborted) return;
               tbStatus = text;
               setDownloadStatusText(text);
               showDownloadProgressNotification({
@@ -2478,10 +2582,12 @@ export default function App() {
             }
           });
 
+          if (signal.aborted) throw createAbortError();
           totalTbBytes += tbBlob.size;
           if (i > 0) {
             await new Promise((r) => setTimeout(r, 350));
           }
+          if (signal.aborted) throw createAbortError();
 
           triggerBlobDownload(tbBlob, filename);
           setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'done' }));
@@ -2507,6 +2613,7 @@ export default function App() {
           }).catch(() => {});
         }
 
+        if (signal.aborted) throw createAbortError();
         await loadHistory();
         void logDownloadActivity({
           platform: 'terabox',
@@ -2533,6 +2640,9 @@ export default function App() {
           autoEnabled: autoNotificationRef.current
         });
       } catch (err: any) {
+        if (signal.aborted || isDownloadAbortError(err)) {
+          return;
+        }
         console.error('[TeraBox] Selected files download error:', err);
         setBerandaStage('preview');
         setDownloadProgress(0);
@@ -2545,7 +2655,10 @@ export default function App() {
           autoEnabled: autoNotificationRef.current
         });
       } finally {
-        activeDownloadInFlightRef.current = false;
+        if (activeDownloadAbortRef.current === abortCtrl) {
+          activeDownloadAbortRef.current = null;
+          activeDownloadInFlightRef.current = false;
+        }
       }
     });
   };
@@ -2672,6 +2785,8 @@ export default function App() {
   const handleNewUiSelectDownloadFormat = async (targetFormat: MediaFormat) => {
     if (berandaStage !== 'preview' || !preparedDownload || activeDownloadInFlightRef.current) return;
     activeDownloadInFlightRef.current = true;
+    const abortCtrl = beginDownloadAbortController();
+    const { signal } = abortCtrl;
 
     const { media, resolvedUrl: currentResolvedUrl } = preparedDownload;
     const customKey = localStorage.getItem('dz_neoxr_api_key') || '';
@@ -2727,6 +2842,7 @@ export default function App() {
                 targetFormat,
                 customKey,
                 (text) => {
+                  if (signal.aborted) return;
                   setDownloadStatusText(text);
                   showDownloadProgressNotification({
                     title: displayTitle,
@@ -2737,15 +2853,18 @@ export default function App() {
                   });
                 },
                 (pct) => {
+                  if (signal.aborted) return;
                   const mapped = Math.min(35, Math.max(12, Math.round(pct * 0.35)));
                   latestPrepPct = mapped;
                   setDownloadProgress(mapped);
                 }
               );
+              if (signal.aborted) throw createAbortError();
               resolvedFormat = resolved.resolvedFormat;
               finalUrl = resolved.finalUrl;
               setCachedPrepared(media.url, resolvedFormat, serverMode, customKey, media, finalUrl);
             } catch (resErr: any) {
+              if (signal.aborted || isDownloadAbortError(resErr)) throw createAbortError();
               if (targetFormat.type === 'audio' && currentResolvedUrl && currentResolvedUrl.startsWith('http')) {
                 finalUrl = currentResolvedUrl;
               } else {
@@ -2757,6 +2876,7 @@ export default function App() {
           }
         }
 
+        if (signal.aborted) throw createAbortError();
         if (!finalUrl || !finalUrl.startsWith('http')) {
           throw new Error('Tautan unduhan tidak tersedia dari server sumber saat ini.');
         }
@@ -2768,7 +2888,9 @@ export default function App() {
           targetFormat: resolvedFormat,
           resolvedUrl: finalUrl,
           startPct: 35,
+          signal,
           onProgress: (pct) => {
+            if (signal.aborted) return;
             latestDlPct = pct;
             setDownloadProgress(pct);
             showDownloadProgressNotification({
@@ -2780,6 +2902,7 @@ export default function App() {
             });
           },
           onStatusText: (text) => {
+            if (signal.aborted) return;
             latestDlText = text;
             setDownloadStatusText(text);
             showDownloadProgressNotification({
@@ -2792,6 +2915,7 @@ export default function App() {
           }
         });
 
+        if (signal.aborted) throw createAbortError();
         setDownloadProgress(100);
         setDownloadStatusText('Berkas asli berhasil diunduh!');
         setCompletedLabel(dlResult.completedLabel);
@@ -2804,6 +2928,9 @@ export default function App() {
           autoEnabled: autoNotificationRef.current
         });
       } catch (err: any) {
+        if (signal.aborted || isDownloadAbortError(err)) {
+          return;
+        }
         console.error('New UI verified web download error:', err);
         void logDownloadActivity({
           platform: media.platform,
@@ -2828,7 +2955,10 @@ export default function App() {
           autoEnabled: autoNotificationRef.current
         });
       } finally {
-        activeDownloadInFlightRef.current = false;
+        if (activeDownloadAbortRef.current === abortCtrl) {
+          activeDownloadAbortRef.current = null;
+          activeDownloadInFlightRef.current = false;
+        }
       }
     });
   };
@@ -3027,6 +3157,8 @@ export default function App() {
     if (tracks.length === 0) return;
 
     activeDownloadInFlightRef.current = true;
+    const abortCtrl = beginDownloadAbortController();
+    const { signal } = abortCtrl;
     setErrorMessage(null);
     setBerandaStage('downloading');
     setDownloadProgress(6);
@@ -3059,29 +3191,35 @@ export default function App() {
           const downloadHref = buildProxyHref(effectiveUrl, `${safeTrackName}.mp3`, media, false, trk, targetFormat);
 
           for (let attempt = 0; attempt < 2; attempt++) {
+            if (signal.aborted) return null;
             try {
-              const res = await fetch(downloadHref, { credentials: 'same-origin' });
+              const res = await fetch(downloadHref, { credentials: 'same-origin', signal });
               if (!res.ok) continue;
               const ct = (res.headers.get('content-type') || '').toLowerCase();
               if (ct.includes('text/html')) continue;
               const blob = await res.blob();
+              if (signal.aborted) return null;
               if (blob.size >= 10000) {
                 return blob;
               }
-            } catch {}
+            } catch (fetchErr) {
+              if (signal.aborted || isDownloadAbortError(fetchErr)) return null;
+            }
+            if (signal.aborted) return null;
             await new Promise((r) => setTimeout(r, 400));
           }
           return null;
         };
 
         const worker = async () => {
-          while (true) {
+          while (!signal.aborted) {
             const idx = nextCursor;
             nextCursor += 1;
             if (idx >= total) break;
 
             const trk = tracks[idx];
             const blob = await fetchSingleTrackWithRetry(trk, idx);
+            if (signal.aborted) break;
             if (blob) {
               const cleanArtist = (trk.artist || 'Artist').slice(0, 30).replace(/[\\/:*?"<>|]/g, '_').trim();
               const cleanTitle = (trk.title || `Track_${idx + 1}`).slice(0, 45).replace(/[\\/:*?"<>|]/g, '_').trim();
@@ -3111,6 +3249,7 @@ export default function App() {
 
         // Launch worker pool capped at max 10 concurrent downloads
         await Promise.all(Array.from({ length: MAX_CONCURRENT }, () => worker()));
+        if (signal.aborted) throw createAbortError();
 
         if (successCount === 0) {
           throw new Error('Gagal mengunduh lagu-lagu dari playlist Spotify. Silakan coba lagi.');
@@ -3134,6 +3273,7 @@ export default function App() {
           type: 'blob',
           compression: 'STORE'
         });
+        if (signal.aborted) throw createAbortError();
 
         const zipFilename = `DownloaderZero_${sanitizedPlaylist}_${successCount}Lagu.zip`;
         triggerBlobDownload(zipBlob, zipFilename);
@@ -3188,6 +3328,9 @@ export default function App() {
           autoEnabled: autoNotificationRef.current
         });
       } catch (err: any) {
+        if (signal.aborted || isDownloadAbortError(err)) {
+          return;
+        }
         console.error('Spotify playlist ZIP error:', err);
         void logDownloadActivity({
           platform: 'spotify',
@@ -3208,7 +3351,10 @@ export default function App() {
           autoEnabled: autoNotificationRef.current
         });
       } finally {
-        activeDownloadInFlightRef.current = false;
+        if (activeDownloadAbortRef.current === abortCtrl) {
+          activeDownloadAbortRef.current = null;
+          activeDownloadInFlightRef.current = false;
+        }
       }
     });
   };
@@ -3220,7 +3366,8 @@ export default function App() {
     resolvedUrl,
     startPct = 15,
     onProgress,
-    onStatusText
+    onStatusText,
+    signal
   }: {
     media: MediaMetadata;
     targetFormat: MediaFormat;
@@ -3228,6 +3375,7 @@ export default function App() {
     startPct?: number;
     onProgress: (pct: number) => void;
     onStatusText: (text: string) => void;
+    signal?: AbortSignal;
   }): Promise<{ completedLabel: string; filesize: string; filesizeBytes: number; extension: string; resolution: string }> => {
     const activePhotoSlideImages = media.images;
     const selectedTrack =
@@ -3277,8 +3425,13 @@ export default function App() {
       startPct,
       endPct: 97,
       onProgress,
-      onStatusText
+      onStatusText,
+      signal
     });
+
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
 
     onProgress(98);
     onStatusText('Menyimpan file ke perangkat...');
@@ -3345,6 +3498,8 @@ export default function App() {
   const handleExecuteActualDownload = async () => {
     if (berandaStage !== 'preview' || !preparedDownload || activeDownloadInFlightRef.current) return;
     activeDownloadInFlightRef.current = true;
+    const abortCtrl = beginDownloadAbortController();
+    const { signal } = abortCtrl;
 
     const { media, format: targetFormat, resolvedUrl } = preparedDownload;
     setErrorMessage(null);
@@ -3404,7 +3559,9 @@ export default function App() {
             const tbBlob = await fetchVerifiedMediaBlob(downloadHref, tbFile.extension || 'mp4', {
               startPct: 10,
               endPct: 95,
+              signal,
               onProgress: (pct) => {
+                if (signal.aborted) return;
                 tbPct = pct;
                 setDownloadProgress(pct);
                 showDownloadProgressNotification({
@@ -3416,6 +3573,7 @@ export default function App() {
                 });
               },
               onStatusText: (text) => {
+                if (signal.aborted) return;
                 tbStatus = text;
                 setDownloadStatusText(text);
                 showDownloadProgressNotification({
@@ -3428,6 +3586,7 @@ export default function App() {
               }
             });
 
+            if (signal.aborted) throw createAbortError();
             triggerBlobDownload(tbBlob, filename);
             setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'done' }));
 
@@ -3481,6 +3640,7 @@ export default function App() {
           let addedCount = 0;
 
           for (let i = 0; i < total; i++) {
+            if (signal.aborted) throw createAbortError();
             const tbFile = allFiles[i];
             const sliceStart = Math.round((i / total) * 76) + 6;
             const sliceEnd = Math.round(((i + 1) / total) * 76) + 6;
@@ -3518,7 +3678,9 @@ export default function App() {
               const tbBlob = await fetchVerifiedMediaBlob(downloadHref, tbFile.extension || 'mp4', {
                 startPct: sliceStart,
                 endPct: sliceEnd,
+                signal,
                 onProgress: (pct) => {
+                  if (signal.aborted) return;
                   setDownloadProgress(pct);
                   showDownloadProgressNotification({
                     title: media.title || 'TeraBox ZIP',
@@ -3529,15 +3691,18 @@ export default function App() {
                   });
                 }
               });
+              if (signal.aborted) throw createAbortError();
               zip.file(entryPath, tbBlob);
               addedCount++;
               setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'done' }));
             } catch (fileErr) {
+              if (signal.aborted || isDownloadAbortError(fileErr)) throw createAbortError();
               console.warn(`[TeraBox ZIP] Failed to fetch ${tbFile.filename}:`, fileErr);
               setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'error' }));
             }
           }
 
+          if (signal.aborted) throw createAbortError();
           if (addedCount === 0) {
             throw new Error('Gagal mengunduh berkas TeraBox dari server sumber.');
           }
@@ -3549,6 +3714,7 @@ export default function App() {
             compression: 'DEFLATE',
             compressionOptions: { level: 5 }
           });
+          if (signal.aborted) throw createAbortError();
           const zipFilename = `DownloaderZero_${sanitizedTitle}_${addedCount}_File.zip`;
           triggerBlobDownload(zipBlob, zipFilename);
 
@@ -3604,6 +3770,7 @@ export default function App() {
 
           let downloadedPhotoCount = 0;
           for (let i = 0; i < total; i++) {
+            if (signal.aborted) throw createAbortError();
             const pText = `Mengunduh foto ${i + 1} dari ${total} (${activePhotoResLabel})...`;
             const pPct = 10 + Math.round(((i + 1) / total) * 70);
             setDownloadStatusText(pText);
@@ -3623,12 +3790,14 @@ export default function App() {
             const slideProxyHref = `/api/proxy-download?url=${encodeURIComponent(imgUrl)}&filename=${encodeURIComponent(photoEntryName)}&platform=${encodeURIComponent(media.platform)}&sourceUrl=${encodeURIComponent(media.url)}&server=${encodeURIComponent(serverMode)}`;
 
             for (let attempt = 0; attempt < 2; attempt++) {
+              if (signal.aborted) throw createAbortError();
               try {
-                const res = await fetch(attempt === 0 ? slideProxyHref : `${slideProxyHref}&_rt=1`, { credentials: 'same-origin' });
+                const res = await fetch(attempt === 0 ? slideProxyHref : `${slideProxyHref}&_rt=1`, { credentials: 'same-origin', signal });
                 if (res.ok) {
                   const ct = (res.headers.get('content-type') || '').toLowerCase();
                   if (!ct.includes('text/html') && !ct.includes('application/json')) {
                     const imgBlob = await res.blob();
+                    if (signal.aborted) throw createAbortError();
                     if (imgBlob.size >= 500) {
                       folder.file(photoEntryName, imgBlob);
                       downloadedPhotoCount++;
@@ -3636,12 +3805,15 @@ export default function App() {
                     }
                   }
                 }
-              } catch {}
-              if (attempt === 0) {
+              } catch (fetchErr) {
+                if (signal.aborted || isDownloadAbortError(fetchErr)) throw createAbortError();
+              }
+              if (attempt === 0 && !signal.aborted) {
                 await new Promise((r) => setTimeout(r, 300));
               }
             }
           }
+          if (signal.aborted) throw createAbortError();
           if (downloadedPhotoCount === 0) {
             throw new Error('Gagal mengunduh koleksi foto dari server sumber.');
           }
@@ -3653,6 +3825,7 @@ export default function App() {
             compression: 'DEFLATE',
             compressionOptions: { level: 6 }
           });
+          if (signal.aborted) throw createAbortError();
           const resSlug = activePhotoResLabel.replace(/\s+/g, '_');
           const zipFilename = `DownloaderZero_${sanitizedTitle}_${resSlug}_Semua_Foto.zip`;
           triggerBlobDownload(zipBlob, zipFilename);
@@ -3704,7 +3877,9 @@ export default function App() {
           targetFormat,
           resolvedUrl,
           startPct: 12,
+          signal,
           onProgress: (pct) => {
+            if (signal.aborted) return;
             latestPct = pct;
             setDownloadProgress(pct);
             showDownloadProgressNotification({
@@ -3716,6 +3891,7 @@ export default function App() {
             });
           },
           onStatusText: (text) => {
+            if (signal.aborted) return;
             latestStatus = text;
             setDownloadStatusText(text);
             showDownloadProgressNotification({
@@ -3728,6 +3904,7 @@ export default function App() {
           }
         });
 
+        if (signal.aborted) throw createAbortError();
         setDownloadProgress(100);
         setDownloadStatusText('Berkas asli berhasil diunduh!');
         setCompletedLabel(dlResult.completedLabel);
@@ -3739,6 +3916,9 @@ export default function App() {
           autoEnabled: autoNotificationRef.current
         });
       } catch (err: any) {
+        if (signal.aborted || isDownloadAbortError(err)) {
+          return;
+        }
         console.error('Download execution error:', err);
         void logDownloadActivity({
           platform: media.platform,
@@ -3763,7 +3943,10 @@ export default function App() {
           autoEnabled: autoNotificationRef.current
         });
       } finally {
-        activeDownloadInFlightRef.current = false;
+        if (activeDownloadAbortRef.current === abortCtrl) {
+          activeDownloadAbortRef.current = null;
+          activeDownloadInFlightRef.current = false;
+        }
       }
     });
   };
@@ -4112,6 +4295,7 @@ export default function App() {
                 chromeDownloadHref={isNewUi ? chromeDownloadHref : null}
                 chromeDownloadFilename={isNewUi ? chromeDownloadFilename : null}
                 onFinishNow={finishInstantDownloadReset}
+                onCancelDownload={handleCancelDownload}
                 onBackToHome={handleBackFromPreview}
                 onRefreshPreviewUrl={handleRefreshPreviewUrl}
                 uiMode={uiMode}

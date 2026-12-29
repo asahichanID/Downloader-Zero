@@ -15,6 +15,38 @@ const PAGE_URL_PATTERNS: RegExp[] = [
 
 const MANIFEST_PATTERN = /\.(?:m3u8|mpd)(?:[?#]|$)/i;
 
+// Session-only memory of CDN hosts that failed/timed out direct browser streaming
+// so subsequent previews skip straight past blocked hosts without spinning.
+const slowOrBlockedHosts = new Set<string>();
+
+function getHostSafely(rawUrl?: string | null): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  try {
+    return new URL(rawUrl.trim()).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+export function markHostSlowForDirectPreview(rawUrl?: string | null): void {
+  const host = getHostSafely(rawUrl);
+  if (host) {
+    slowOrBlockedHosts.add(host);
+  }
+}
+
+export function clearHostSlowForDirectPreview(rawUrl?: string | null): void {
+  const host = getHostSafely(rawUrl);
+  if (host) {
+    slowOrBlockedHosts.delete(host);
+  }
+}
+
+export function isHostKnownSlowForDirectPreview(rawUrl?: string | null): boolean {
+  const host = getHostSafely(rawUrl);
+  return host ? slowOrBlockedHosts.has(host) : false;
+}
+
 /**
  * Checks whether a URL is safe and directly playable as an HTML5 <video src>
  * from the remote CDN without passing through the Vercel proxy.
@@ -103,48 +135,146 @@ export function isSignedUrlExpired(rawUrl?: string | null, bufferSec = 10): bool
 }
 
 /**
+ * Extracts approximate vertical height (e.g. 360, 480, 720, 1080) from a MediaFormat.
+ * Returns null if unknown.
+ */
+function parseFormatHeight(fmt?: MediaFormat | null): number | null {
+  if (!fmt) return null;
+  const hay = `${fmt.resolution || ''} ${fmt.quality || ''} ${fmt.id || ''}`.toLowerCase();
+  if (/2160|4k/.test(hay)) return 2160;
+  if (/1440|2k|qhd/.test(hay)) return 1440;
+  const match = hay.match(/\b(1080|720|540|480|360|240|144)p?\b/);
+  if (match) return Number(match[1]);
+  if (/\bhd\b/.test(hay)) return 720;
+  if (/\bsd\b/.test(hay)) return 480;
+  return null;
+}
+
+/**
+ * Scores a muxed video format for fast, smooth preview startup.
+ * Higher score = starts faster & decodes smoothly in hardware across mobile/desktop.
+ * Preview only — the Download button always uses the user's selected resolution!
+ */
+function scorePreviewFormat(fmt: MediaFormat, isResolvedPrimary: boolean): number {
+  let score = 0;
+  const ext = (fmt.extension || 'mp4').toLowerCase();
+  if (ext === 'mp4') score += 100;
+  else if (ext === 'mov' || ext === 'm4v') score += 40;
+
+  if (fmt.isDirect) score += 25;
+
+  // Prefer sweet-spot progressive preview quality: 480p / 720p / 360p start far faster than huge 1080p/4K files
+  const h = parseFormatHeight(fmt);
+  if (h !== null) {
+    if (h >= 360 && h <= 540) score += 60;
+    else if (h === 720) score += 55;
+    else if (h === 240) score += 35;
+    else if (h === 1080) score += 25;
+    else if (h >= 1440) score += 5;
+  } else if (isResolvedPrimary) {
+    score += 45;
+  }
+
+  // Prefer smaller declared file sizes when known
+  if (fmt.filesizeBytes && fmt.filesizeBytes > 0) {
+    const mb = fmt.filesizeBytes / (1024 * 1024);
+    if (mb <= 15) score += 30;
+    else if (mb <= 40) score += 18;
+    else if (mb >= 100) score -= 25;
+  }
+
+  // Penalize URLs from hosts that already stalled/blocked direct playback in this session
+  if (isHostKnownSlowForDirectPreview(fmt.url)) {
+    score -= 500;
+  }
+
+  return score;
+}
+
+/**
+ * Returns an ordered list of directly-streamable muxed CDN video URLs,
+ * prioritized for instant startup (lightest compatible MP4 with audio first).
+ */
+export function getDirectPreviewCandidates(
+  media?: MediaMetadata | null,
+  format?: MediaFormat | null,
+  resolvedUrl?: string | null
+): string[] {
+  const scored: Array<{ url: string; score: number }> = [];
+  const seen = new Set<string>();
+
+  const pushCandidate = (url: string, score: number) => {
+    const trimmed = url.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    scored.push({ url: trimmed, score });
+  };
+
+  // Add all muxed progressive video formats from media.formats
+  if (media?.formats && Array.isArray(media.formats)) {
+    for (const f of media.formats) {
+      if (f.type !== 'video' || f.dashAudioUrl) continue;
+      if (!isDirectCdnVideoUrl(f.url) || isSignedUrlExpired(f.url)) continue;
+      const isPrimary = Boolean(resolvedUrl && f.url.trim() === resolvedUrl.trim());
+      pushCandidate(f.url, scorePreviewFormat(f, isPrimary));
+    }
+  }
+
+  // Ensure primary resolvedUrl is included if it's muxed and valid
+  if (
+    !format?.dashAudioUrl &&
+    resolvedUrl &&
+    isDirectCdnVideoUrl(resolvedUrl) &&
+    !isSignedUrlExpired(resolvedUrl)
+  ) {
+    const primaryScore = format
+      ? scorePreviewFormat({ ...format, url: resolvedUrl }, true)
+      : isHostKnownSlowForDirectPreview(resolvedUrl)
+        ? -400
+        : 120;
+    pushCandidate(resolvedUrl, primaryScore);
+  }
+
+  return scored
+    .filter((entry) => entry.score > -200)
+    .sort((a, b) => b.score - a.score)
+    .map((entry) => entry.url);
+}
+
+/**
  * Picks the best directly-streamable CDN video URL for instant browser preview
  * with zero Vercel proxy bandwidth.
- *
- * If the primary format is video-only DASH (has `dashAudioUrl`), it prefers an
- * authentic muxed MP4 progressive format from `media.formats` so audio plays directly too.
  */
 export function pickBestDirectPreviewUrl(
   media?: MediaMetadata | null,
   format?: MediaFormat | null,
   resolvedUrl?: string | null
 ): string {
-  const candidates: string[] = [];
+  return getDirectPreviewCandidates(media, format, resolvedUrl)[0] || '';
+}
 
-  const primaryIsMuxed = !format?.dashAudioUrl;
-  if (primaryIsMuxed && resolvedUrl && isDirectCdnVideoUrl(resolvedUrl) && !isSignedUrlExpired(resolvedUrl)) {
-    candidates.push(resolvedUrl.trim());
-  }
-
-  // Look for a direct progressive/muxed MP4 video format with audio in media.formats
+/**
+ * Picks the best lightweight muxed progressive video URL to pass to the inline
+ * proxy fallback (avoiding split video-only DASH formats that force server ffmpeg
+ * muxing before the first byte can stream).
+ */
+export function pickBestMuxedProxySourceUrl(
+  media?: MediaMetadata | null,
+  format?: MediaFormat | null,
+  resolvedUrl?: string | null
+): string {
   if (media?.formats && Array.isArray(media.formats)) {
-    const muxedVideos = media.formats
+    const muxed = media.formats
       .filter((f) => f.type === 'video' && !f.dashAudioUrl && isDirectCdnVideoUrl(f.url) && !isSignedUrlExpired(f.url))
-      .sort((a, b) => {
-        // Prefer MP4 over WebM for universal mobile/desktop playback & hardware decode
-        const aMp4 = (a.extension || 'mp4').toLowerCase() === 'mp4' ? 1 : 0;
-        const bMp4 = (b.extension || 'mp4').toLowerCase() === 'mp4' ? 1 : 0;
-        if (aMp4 !== bMp4) return bMp4 - aMp4;
-        // Prefer direct ready-to-stream URLs
-        const aDir = a.isDirect ? 1 : 0;
-        const bDir = b.isDirect ? 1 : 0;
-        return bDir - aDir;
-      });
-
-    for (const vf of muxedVideos) {
-      const u = vf.url.trim();
-      if (!candidates.includes(u)) {
-        candidates.push(u);
-      }
+      .sort((a, b) => scorePreviewFormat(b, false) - scorePreviewFormat(a, false));
+    if (muxed[0]?.url) {
+      return muxed[0].url.trim();
     }
   }
-
-  return candidates[0] || '';
+  if (!format?.dashAudioUrl && resolvedUrl && resolvedUrl.startsWith('http')) {
+    return resolvedUrl.trim();
+  }
+  return '';
 }
 
 /**

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   ArrowLeft,
   Download,
@@ -23,14 +23,18 @@ import {
   Clock,
   AlertCircle,
   Disc3,
-  Folder
+  Folder,
+  X
 } from 'lucide-react';
 import type { MediaMetadata, MediaFormat, TeraboxFile, AudioTrack, ServerMode, UiMode } from '../types/index.ts';
 import { formatCount } from '../services/scraper.ts';
 import {
   isDirectCdnVideoUrl,
   isSignedUrlExpired,
-  pickBestDirectPreviewUrl,
+  getDirectPreviewCandidates,
+  pickBestMuxedProxySourceUrl,
+  isHostKnownSlowForDirectPreview,
+  markHostSlowForDirectPreview,
   getOriginForPreconnect
 } from '../utils/directStream.ts';
 
@@ -73,6 +77,7 @@ interface BerandaResultViewProps {
   chromeDownloadHref?: string | null;
   chromeDownloadFilename?: string | null;
   onFinishNow?: () => void;
+  onCancelDownload?: () => void;
   onBackToHome: () => void;
   onRefreshPreviewUrl?: () => Promise<string | null>;
   uiMode?: UiMode;
@@ -483,6 +488,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   chromeDownloadHref = null,
   chromeDownloadFilename = null,
   onFinishNow,
+  onCancelDownload,
   onBackToHome,
   onRefreshPreviewUrl,
   uiMode = 'new'
@@ -494,7 +500,9 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   const [photoIndex, setPhotoIndex] = useState<number>(0);
   const [videoError, setVideoError] = useState<boolean>(false);
   const [isVideoBuffering, setIsVideoBuffering] = useState<boolean>(true);
+  const [showFastSwitchHint, setShowFastSwitchHint] = useState<boolean>(false);
   const [videoStreamMode, setVideoStreamMode] = useState<'direct' | 'refreshed' | 'proxy'>('direct');
+  const [directCandidateIdx, setDirectCandidateIdx] = useState<number>(0);
   const [refreshedDirectUrl, setRefreshedDirectUrl] = useState<string>('');
   const [videoRetryCount, setVideoRetryCount] = useState<number>(0);
   const [isPreviewPlaying, setIsPreviewPlaying] = useState<boolean>(false);
@@ -506,6 +514,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   const wasPlayingRef = useRef<boolean>(false);
   const isRefreshingUrlRef = useRef<boolean>(false);
   const stallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Active TeraBox file being previewed (defaults to first selected or first file)
   const teraboxFiles: TeraboxFile[] = media?.files && media.files.length > 0
@@ -583,21 +592,35 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
     return href;
   };
 
-  const directVideoUrl = (() => {
+  const directCandidates = useMemo(() => {
     if (isTerabox && activeTeraboxFile) {
-      return isDirectCdnVideoUrl(activeTeraboxFile.url) && !isSignedUrlExpired(activeTeraboxFile.url)
-        ? activeTeraboxFile.url.trim()
-        : '';
+      if (
+        isDirectCdnVideoUrl(activeTeraboxFile.url) &&
+        !isSignedUrlExpired(activeTeraboxFile.url) &&
+        !isHostKnownSlowForDirectPreview(activeTeraboxFile.url)
+      ) {
+        return [activeTeraboxFile.url.trim()];
+      }
+      return [];
     }
-    return pickBestDirectPreviewUrl(media, format, prepared?.resolvedUrl);
-  })();
+    return getDirectPreviewCandidates(media, format, prepared?.resolvedUrl);
+  }, [isTerabox, activeTeraboxFile?.url, media, format, prepared?.resolvedUrl]);
 
-  const proxyFallbackVideoUrl = (() => {
+  const directVideoUrl = directCandidates[directCandidateIdx] || directCandidates[0] || '';
+
+  const proxyFallbackVideoUrl = useMemo(() => {
     if (isTerabox && activeTeraboxFile) {
       return buildInlineProxyUrl(activeTeraboxFile.url, activeTeraboxFile.filename);
     }
+    // Prefer a lightweight muxed progressive MP4 for instant HTTP 206 Range fallback (avoids server ffmpeg DASH mux delay)
+    const fastMuxedUrl = pickBestMuxedProxySourceUrl(media, format, prepared?.resolvedUrl);
+    if (fastMuxedUrl && fastMuxedUrl !== prepared?.resolvedUrl) {
+      const fastHref = buildInlineProxyUrl(fastMuxedUrl, 'preview.mp4');
+      if (fastHref) return fastHref;
+    }
     return prepared?.previewProxyUrl || '';
-  })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isTerabox, activeTeraboxFile?.url, activeTeraboxFile?.filename, media, format, prepared?.resolvedUrl, prepared?.previewProxyUrl, serverMode]);
 
   // Always prefer Direct CDN Streaming first; only use Vercel proxy as last-resort fallback
   const activeVideoUrl = (() => {
@@ -612,6 +635,17 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
 
   const lastStreamKeyRef = useRef<string>('');
 
+  const clearTimers = () => {
+    if (stallTimerRef.current) {
+      clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = null;
+    }
+    if (hintTimerRef.current) {
+      clearTimeout(hintTimerRef.current);
+      hintTimerRef.current = null;
+    }
+  };
+
   // Reset stream state cleanly whenever the selected media or TeraBox file changes
   useEffect(() => {
     const streamKey = `${media?.id || ''}|${activeTeraboxPreviewId || ''}`;
@@ -620,14 +654,17 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
       return;
     }
     lastStreamKeyRef.current = streamKey;
+    clearTimers();
     savedPlaybackTimeRef.current = 0;
     wasPlayingRef.current = false;
     isRefreshingUrlRef.current = false;
+    setDirectCandidateIdx(0);
     setRefreshedDirectUrl('');
     setVideoError(false);
+    setShowFastSwitchHint(false);
     setVideoRetryCount(0);
     setIsVideoBuffering(true);
-    if (directVideoUrl) {
+    if (directCandidates.length > 0) {
       setVideoStreamMode('direct');
     } else if (
       !isTerabox &&
@@ -655,37 +692,47 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [media?.id, prepared?.resolvedUrl, activeTeraboxPreviewId]);
 
-  // Preconnect to direct CDN origin to reduce TLS handshake & startup latency
+  // Preconnect & DNS-prefetch top direct CDN origins to slash TLS handshake & startup latency
   useEffect(() => {
-    if (effectiveMediaType !== 'video') return;
-    const candidate = videoStreamMode === 'refreshed' ? refreshedDirectUrl : directVideoUrl;
-    const origin = getOriginForPreconnect(candidate);
-    if (!origin || typeof document === 'undefined') return;
-    const selector = `link[rel="preconnect"][data-dz-cdn="${origin}"]`;
-    if (document.head.querySelector(selector)) return;
-    const link = document.createElement('link');
-    link.rel = 'preconnect';
-    link.href = origin;
-    link.dataset.dzCdn = origin;
-    document.head.appendChild(link);
-    return () => {
-      link.remove();
-    };
-  }, [effectiveMediaType, directVideoUrl, refreshedDirectUrl, videoStreamMode]);
-
-  const clearStallTimer = () => {
-    if (stallTimerRef.current) {
-      clearTimeout(stallTimerRef.current);
-      stallTimerRef.current = null;
+    if (effectiveMediaType !== 'video' || typeof document === 'undefined') return;
+    const origins = new Set<string>();
+    for (const candidate of directCandidates.slice(0, 3)) {
+      const origin = getOriginForPreconnect(candidate);
+      if (origin) origins.add(origin);
     }
-  };
+    if (refreshedDirectUrl) {
+      const refreshedOrigin = getOriginForPreconnect(refreshedDirectUrl);
+      if (refreshedOrigin) origins.add(refreshedOrigin);
+    }
+    const created: HTMLLinkElement[] = [];
+    origins.forEach((origin) => {
+      if (!document.head.querySelector(`link[rel="dns-prefetch"][data-dz-cdn="${origin}"]`)) {
+        const dns = document.createElement('link');
+        dns.rel = 'dns-prefetch';
+        dns.href = origin;
+        dns.dataset.dzCdn = origin;
+        document.head.appendChild(dns);
+        created.push(dns);
+      }
+      if (!document.head.querySelector(`link[rel="preconnect"][data-dz-cdn="${origin}"]`)) {
+        const link = document.createElement('link');
+        link.rel = 'preconnect';
+        link.href = origin;
+        link.dataset.dzCdn = origin;
+        document.head.appendChild(link);
+        created.push(link);
+      }
+    });
+    return () => {
+      created.forEach((el) => el.remove());
+    };
+  }, [effectiveMediaType, directCandidates, refreshedDirectUrl]);
 
   useEffect(() => {
-    return () => clearStallTimer();
+    return () => clearTimers();
   }, []);
 
-  const advanceVideoStreamFallback = (reason: 'error' | 'timeout' = 'error') => {
-    clearStallTimer();
+  const preservePlaybackState = () => {
     const el = videoElRef.current;
     if (el) {
       if (el.currentTime > 0 && !isNaN(el.currentTime)) {
@@ -695,8 +742,35 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
         wasPlayingRef.current = true;
       }
     }
+  };
 
-    // Tier 1 (direct) failed/stalled -> try refreshing signed CDN URL once (metadata JSON only, no video proxy)
+  const advanceVideoStreamFallback = (reason: 'error' | 'timeout' | 'manual' = 'error') => {
+    clearTimers();
+    setShowFastSwitchHint(false);
+    preservePlaybackState();
+
+    // Mark slow/blocked CDN host for this session so subsequent previews skip straight past it
+    if (reason === 'timeout' && activeVideoUrl && videoStreamMode !== 'proxy') {
+      markHostSlowForDirectPreview(activeVideoUrl);
+    }
+
+    // Tier 1a: If another direct progressive CDN candidate exists, try it immediately (zero server roundtrip!)
+    if (videoStreamMode === 'direct' && directCandidateIdx + 1 < directCandidates.length) {
+      setIsVideoBuffering(true);
+      setDirectCandidateIdx((idx) => idx + 1);
+      setVideoRetryCount(0);
+      return;
+    }
+
+    // Tier 1b: Manual jump or timeout -> go straight to fast muxed proxy fallback without waiting on scraper refresh
+    if (videoStreamMode !== 'proxy' && proxyFallbackVideoUrl && (reason === 'timeout' || reason === 'manual' || isTerabox || !onRefreshPreviewUrl)) {
+      setIsVideoBuffering(true);
+      setVideoStreamMode('proxy');
+      setVideoRetryCount(0);
+      return;
+    }
+
+    // Tier 2: Direct URL returned an immediate error (e.g. expired signed token) -> refresh signed URL once
     if (videoStreamMode === 'direct' && !isTerabox && onRefreshPreviewUrl && !isRefreshingUrlRef.current) {
       isRefreshingUrlRef.current = true;
       setIsVideoBuffering(true);
@@ -706,7 +780,8 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
             fresh &&
             isDirectCdnVideoUrl(fresh) &&
             !isSignedUrlExpired(fresh) &&
-            fresh.trim() !== directVideoUrl
+            fresh.trim() !== directVideoUrl &&
+            !isHostKnownSlowForDirectPreview(fresh)
           ) {
             setRefreshedDirectUrl(fresh.trim());
             setVideoStreamMode('refreshed');
@@ -734,14 +809,12 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
       return;
     }
 
-    // Tier 1/2 failed -> fall back to server proxy inline stream if available
+    // Tier 2 failed -> fall back to server proxy inline stream if available
     if (videoStreamMode !== 'proxy' && proxyFallbackVideoUrl) {
-      if (reason === 'timeout' || videoStreamMode === 'refreshed' || !onRefreshPreviewUrl || isTerabox) {
-        setIsVideoBuffering(true);
-        setVideoStreamMode('proxy');
-        setVideoRetryCount(0);
-        return;
-      }
+      setIsVideoBuffering(true);
+      setVideoStreamMode('proxy');
+      setVideoRetryCount(0);
+      return;
     }
 
     // Final tier (proxy): retry once with cache-busting before displaying error fallback
@@ -757,22 +830,40 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
 
   const handleVideoLoadStart = () => {
     setIsVideoBuffering(true);
-    clearStallTimer();
-    // Guard against silent CORS/hotlink/firewall hangs when trying Direct CDN URLs
+    setShowFastSwitchHint(false);
+    clearTimers();
+    // Fast 3.2s guard against blocked/throttled/CORS-hanging direct CDN URLs
     if (videoStreamMode === 'direct' || videoStreamMode === 'refreshed') {
       stallTimerRef.current = setTimeout(() => {
         const el = videoElRef.current;
         if (el && el.readyState < 2 && !videoError) {
           advanceVideoStreamFallback('timeout');
         }
-      }, 9500);
+      }, 3200);
     }
+  };
+
+  const handleVideoWaiting = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    const v = e.currentTarget;
+    if (v.paused || v.readyState >= 3) return;
+    setIsVideoBuffering(true);
+    if (hintTimerRef.current) clearTimeout(hintTimerRef.current);
+    hintTimerRef.current = setTimeout(() => {
+      if (videoElRef.current && videoElRef.current.readyState < 3 && !videoElRef.current.paused) {
+        setShowFastSwitchHint(true);
+      }
+    }, 3500);
   };
 
   const handleVideoMetadataLoaded = (e: React.SyntheticEvent<HTMLVideoElement>) => {
     const v = e.currentTarget;
     if (v.videoWidth > 0 && v.videoHeight > 0) {
       setVideoDimensions({ w: v.videoWidth, h: v.videoHeight });
+    }
+    if (v.readyState >= 2) {
+      clearTimers();
+      setIsVideoBuffering(false);
+      setShowFastSwitchHint(false);
     }
     if (savedPlaybackTimeRef.current > 0.5 && v.duration && savedPlaybackTimeRef.current < v.duration - 0.5) {
       try {
@@ -786,16 +877,28 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   };
 
   const handleVideoReady = () => {
-    clearStallTimer();
+    clearTimers();
     setIsVideoBuffering(false);
+    setShowFastSwitchHint(false);
+  };
+
+  const handleVideoProgressOrSuspend = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    const v = e.currentTarget;
+    if (v.readyState >= 2) {
+      clearTimers();
+      setIsVideoBuffering(false);
+      setShowFastSwitchHint(false);
+    }
   };
 
   const handleManualVideoRetry = () => {
-    clearStallTimer();
+    clearTimers();
     setVideoError(false);
+    setShowFastSwitchHint(false);
     setIsVideoBuffering(true);
+    setDirectCandidateIdx(0);
     setVideoRetryCount(0);
-    if (directVideoUrl) {
+    if (directCandidates.length > 0) {
       setVideoStreamMode('direct');
     } else {
       setVideoStreamMode('proxy');
@@ -1033,6 +1136,19 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                 />
               </div>
             </div>
+
+            {onCancelDownload && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={onCancelDownload}
+                  className="min-h-[42px] w-full sm:w-auto px-5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 hover:bg-red-50 hover:border-red-200 hover:text-red-600 dark:hover:bg-red-950/30 dark:hover:border-red-900/60 dark:hover:text-red-400 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40"
+                >
+                  <X className="w-4 h-4" />
+                  <span>Batalkan Unduhan</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       );
@@ -1097,6 +1213,17 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
               />
             </div>
           </div>
+
+          {onCancelDownload && (
+            <button
+              type="button"
+              onClick={onCancelDownload}
+              className="min-h-[42px] px-5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 hover:bg-red-50 hover:border-red-200 hover:text-red-600 dark:hover:bg-red-950/30 dark:hover:border-red-900/60 dark:hover:text-red-400 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <X className="w-4 h-4" />
+              <span>Batalkan Unduhan</span>
+            </button>
+          )}
         </div>
       </div>
     );
@@ -1474,23 +1601,41 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                         playsInline
                         preload="auto"
                         onLoadStart={handleVideoLoadStart}
-                        onWaiting={() => setIsVideoBuffering(true)}
+                        onWaiting={handleVideoWaiting}
                         onLoadedMetadata={handleVideoMetadataLoaded}
                         onLoadedData={handleVideoReady}
                         onCanPlay={handleVideoReady}
+                        onCanPlayThrough={handleVideoReady}
                         onPlaying={handleVideoReady}
                         onSeeked={handleVideoReady}
+                        onProgress={handleVideoProgressOrSuspend}
+                        onSuspend={handleVideoProgressOrSuspend}
+                        onPause={handleVideoProgressOrSuspend}
                         onTimeUpdate={(e) => {
-                          const t = e.currentTarget.currentTime;
-                          if (t > 0 && !isNaN(t)) savedPlaybackTimeRef.current = t;
+                          const v = e.currentTarget;
+                          if (v.currentTime > 0 && !isNaN(v.currentTime)) {
+                            savedPlaybackTimeRef.current = v.currentTime;
+                            if (isVideoBuffering) handleVideoReady();
+                          }
                         }}
                         onError={() => advanceVideoStreamFallback('error')}
                         className="w-full h-full object-contain bg-black"
                       />
                       {isVideoBuffering && (
-                        <div className="pointer-events-none absolute top-2.5 left-2.5 z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-700 text-white text-[11px] font-medium">
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
-                          <span>Memuat pratinjau...</span>
+                        <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5">
+                          <div className="pointer-events-none inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-700 text-white text-[11px] font-medium">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
+                            <span>Memuat pratinjau...</span>
+                          </div>
+                          {showFastSwitchHint && videoStreamMode !== 'proxy' && proxyFallbackVideoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => advanceVideoStreamFallback('manual')}
+                              className="px-2.5 py-1 rounded-lg bg-blue-600/90 hover:bg-blue-600 text-white text-[11px] font-medium cursor-pointer transition-colors"
+                            >
+                              Jalur Cepat
+                            </button>
+                          )}
                         </div>
                       )}
                     </>
@@ -2004,25 +2149,43 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                     playsInline
                     preload="auto"
                     onLoadStart={handleVideoLoadStart}
-                    onWaiting={() => setIsVideoBuffering(true)}
+                    onWaiting={handleVideoWaiting}
                     onLoadedMetadata={handleVideoMetadataLoaded}
                     onLoadedData={handleVideoReady}
                     onCanPlay={handleVideoReady}
+                    onCanPlayThrough={handleVideoReady}
                     onPlaying={handleVideoReady}
                     onSeeked={handleVideoReady}
+                    onProgress={handleVideoProgressOrSuspend}
+                    onSuspend={handleVideoProgressOrSuspend}
+                    onPause={handleVideoProgressOrSuspend}
                     onTimeUpdate={(e) => {
-                      const t = e.currentTarget.currentTime;
-                      if (t > 0 && !isNaN(t)) savedPlaybackTimeRef.current = t;
+                      const v = e.currentTarget;
+                      if (v.currentTime > 0 && !isNaN(v.currentTime)) {
+                        savedPlaybackTimeRef.current = v.currentTime;
+                        if (isVideoBuffering) handleVideoReady();
+                      }
                     }}
                     onError={() => advanceVideoStreamFallback('error')}
                     className="w-full h-full object-contain bg-black"
                   />
                   {isVideoBuffering && (
-                    <div className={`pointer-events-none absolute top-3 left-3 z-10 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-950/80 border text-white text-[11px] font-semibold shadow-lg ${
-                      isNew ? 'border-slate-700' : 'border-cyan-400/35'
-                    }`}>
-                      <Loader2 className={`w-3.5 h-3.5 animate-spin ${isNew ? 'text-blue-400' : 'text-cyan-400'}`} />
-                      <span>Memuat stream video...</span>
+                    <div className="absolute top-3 left-3 z-10 flex items-center gap-1.5">
+                      <div className={`pointer-events-none inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-950/80 border text-white text-[11px] font-semibold shadow-lg ${
+                        isNew ? 'border-slate-700' : 'border-cyan-400/35'
+                      }`}>
+                        <Loader2 className={`w-3.5 h-3.5 animate-spin ${isNew ? 'text-blue-400' : 'text-cyan-400'}`} />
+                        <span>Memuat stream video...</span>
+                      </div>
+                      {showFastSwitchHint && videoStreamMode !== 'proxy' && proxyFallbackVideoUrl && (
+                        <button
+                          type="button"
+                          onClick={() => advanceVideoStreamFallback('manual')}
+                          className="px-2.5 py-1.5 rounded-full bg-blue-600/90 hover:bg-blue-600 text-white text-[11px] font-semibold cursor-pointer transition-colors"
+                        >
+                          Jalur Cepat
+                        </button>
+                      )}
                     </div>
                   )}
                 </>
