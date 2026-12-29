@@ -65,6 +65,10 @@ import {
   resetProgressNotificationThrottle
 } from './services/notifications.ts';
 import { ensureFaststartMp4Blob } from './utils/mp4Compat.ts';
+import {
+  canTriggerDirectCdnAttachment,
+  triggerNativeBrowserDownload
+} from './utils/directStream.ts';
 import type {
   PlatformType,
   MediaType,
@@ -169,6 +173,9 @@ export default function App() {
   const [completedLabel, setCompletedLabel] = useState<string>('');
   const [chromeDownloadHref, setChromeDownloadHref] = useState<string | null>(null);
   const [chromeDownloadFilename, setChromeDownloadFilename] = useState<string | null>(null);
+  const [hasTriggeredDownload, setHasTriggeredDownload] = useState<boolean>(false);
+  const [directDownloadNotice, setDirectDownloadNotice] = useState<string | null>(null);
+  const [resolvingFormatKey, setResolvingFormatKey] = useState<string | null>(null);
   const [selectedTeraboxFileIds, setSelectedTeraboxFileIds] = useState<string[]>(() => initialSnap?.selectedTeraboxFileIds || []);
   const [selectedSpotifyTrackId, setSelectedSpotifyTrackId] = useState<string | null>(() => initialSnap?.selectedSpotifyTrackId ?? null);
   const [spotifyPlayTrigger, setSpotifyPlayTrigger] = useState<number>(0);
@@ -1460,6 +1467,9 @@ export default function App() {
       setSpotifyTrackStatuses({});
     }
     setPhotoDownloadStatuses({});
+    setHasTriggeredDownload(false);
+    setDirectDownloadNotice(null);
+    setResolvingFormatKey(null);
     setPreparedDownload({
       media: meta,
       format: fmt,
@@ -1493,7 +1503,94 @@ export default function App() {
     setDownloadStatusText('');
     setChromeDownloadHref(null);
     setChromeDownloadFilename(null);
+    setHasTriggeredDownload(false);
+    setDirectDownloadNotice(null);
+    setResolvingFormatKey(null);
   }, []);
+
+  // Immediately hand a single file download off to Chrome/browser's native Download Manager
+  // without buffering bytes in JS memory or leaving the Preview screen.
+  const dispatchBrowserFileDownload = ({
+    media,
+    targetFormat,
+    resolvedUrl,
+    filename,
+    trackOverride,
+    ext,
+    filesizeLabel,
+    noticeLabel
+  }: {
+    media: MediaMetadata;
+    targetFormat: MediaFormat;
+    resolvedUrl: string;
+    filename: string;
+    trackOverride?: AudioTrack;
+    ext: string;
+    filesizeLabel?: string;
+    noticeLabel?: string;
+  }) => {
+    const canGoDirectCdn =
+      canTriggerDirectCdnAttachment(resolvedUrl) &&
+      !targetFormat.dashAudioUrl &&
+      targetFormat.type !== 'audio' &&
+      media.platform !== 'spotify';
+
+    const downloadHref = canGoDirectCdn
+      ? resolvedUrl.trim()
+      : buildProxyHref(resolvedUrl, filename, media, false, trackOverride, targetFormat);
+
+    setChromeDownloadHref(downloadHref);
+    setChromeDownloadFilename(filename);
+    setHasTriggeredDownload(true);
+    setDirectDownloadNotice(
+      noticeLabel || `Unduhan dimulai di browser (${targetFormat.resolution || ext.toUpperCase()})`
+    );
+
+    // Trigger native browser download synchronously (stays right on Preview)
+    triggerNativeBrowserDownload(downloadHref, filename);
+
+    // Persist lightweight history entry & analytics asynchronously (zero blob buffering)
+    const effectiveTitle = trackOverride?.title || media.title || 'Media DownloaderZero';
+    const effectiveAuthor = trackOverride?.artist || media.author || media.platform;
+    const effectiveThumb =
+      trackOverride?.thumbnail ||
+      media.thumbnail ||
+      (media.platform === 'spotify' ? 'https://open.spotifycdn.com/cdn/images/favicon.0f31d2ea.ico' : '');
+    const effectiveDuration = trackOverride?.duration || media.duration || 0;
+    const effectiveDurationFmt = trackOverride?.durationFormatted || media.durationFormatted || formatDuration(effectiveDuration);
+
+    void saveDownloadedMedia({
+      sourceUrl: media.url,
+      platform: media.platform,
+      title: effectiveTitle,
+      author: effectiveAuthor,
+      artist: effectiveAuthor,
+      album: trackOverride?.album || media.album,
+      thumbnail: effectiveThumb,
+      duration: effectiveDuration,
+      durationFormatted: effectiveDurationFmt,
+      quality: targetFormat.quality || targetFormat.resolution || 'Original',
+      resolution: targetFormat.resolution || ext.toUpperCase(),
+      mediaType: targetFormat.type,
+      extension: ext as any,
+      filename,
+      filesize: filesizeLabel || targetFormat.filesize || 'Browser Download',
+      filesizeBytes: targetFormat.filesizeBytes || 0,
+      downloadUrl: resolvedUrl,
+      songInfo: media.songInfo
+    })
+      .then(() => loadHistory())
+      .catch(() => {});
+
+    void logDownloadActivity({
+      platform: media.platform,
+      url: media.url,
+      resolution: targetFormat.resolution || targetFormat.quality || ext.toUpperCase(),
+      status: 'berhasil',
+      mediaType: targetFormat.type,
+      title: effectiveTitle
+    });
+  };
 
   // Re-resolve a fresh direct CDN URL (tiny JSON response only, zero video bytes proxied)
   const handleRefreshPreviewUrl = useCallback(async (): Promise<string | null> => {
@@ -1877,10 +1974,11 @@ export default function App() {
 
   // When clicking the main "Download" button on Beranda:
   // Checks expiration-aware cache first so returning back and using the same link makes ZERO API requests
-  const handleDownloadButtonClick = async () => {
-    if (berandaStage !== 'idle' || isLoading) return;
+  const handleDownloadButtonClick = async (overrideUrl?: string, allowFromPreview = false) => {
+    if ((!allowFromPreview && berandaStage !== 'idle') || isLoading) return;
 
-    const trimmed = extractCleanUrl(url);
+    const sourceInput = typeof overrideUrl === 'string' ? overrideUrl : url;
+    const trimmed = extractCleanUrl(sourceInput);
     if (!trimmed) {
       setErrorMessage('Silakan tempelkan link video atau audio terlebih dahulu.');
       return;
@@ -2514,6 +2612,37 @@ export default function App() {
   const runTeraboxFilesDownload = async (filesToDownload: TeraboxFile[]) => {
     if (!preparedDownload || filesToDownload.length === 0 || activeDownloadInFlightRef.current) return;
     const { media } = preparedDownload;
+
+    // Single TeraBox file: hand directly to Chrome without web downloading screen
+    if (filesToDownload.length === 1) {
+      const tbFile = filesToDownload[0];
+      const safeName = tbFile.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const filename = safeName.startsWith('DownloaderZero_') ? safeName : `DownloaderZero_${safeName}`;
+      const tbFormat: MediaFormat = {
+        id: tbFile.id,
+        quality: tbFile.size || 'Original',
+        resolution: (tbFile.extension || 'mp4').toUpperCase(),
+        extension: (tbFile.extension || 'mp4') as any,
+        filesize: tbFile.size,
+        filesizeBytes: tbFile.sizeBytes,
+        url: tbFile.url,
+        type: tbFile.mediaType === 'audio' ? 'audio' : tbFile.mediaType === 'photos' ? 'photos' : 'video',
+        isDirect: true
+      };
+      setErrorMessage(null);
+      setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'done' }));
+      dispatchBrowserFileDownload({
+        media,
+        targetFormat: tbFormat,
+        resolvedUrl: tbFile.url,
+        filename,
+        ext: tbFile.extension || 'mp4',
+        filesizeLabel: tbFile.size || 'Original',
+        noticeLabel: `Unduhan "${tbFile.filename}" dimulai di browser`
+      });
+      return;
+    }
+
     activeDownloadInFlightRef.current = true;
     const abortCtrl = beginDownloadAbortController();
     const { signal } = abortCtrl;
@@ -2672,94 +2801,33 @@ export default function App() {
     await runTeraboxFilesDownload(chosenFiles);
   };
 
-  // Download 1 individual TeraBox file from its row download button (stays in preview)
+  // Download 1 individual TeraBox file from its row download button (direct Chrome download, stays in preview)
   const handleDownloadSingleTeraboxFile = async (tbFile: TeraboxFile) => {
-    if (!preparedDownload || activeDownloadInFlightRef.current) return;
-    activeDownloadInFlightRef.current = true;
+    if (!preparedDownload) return;
     const { media } = preparedDownload;
-
-    setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'downloading' }));
+    const safeName = tbFile.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const filename = safeName.startsWith('DownloaderZero_') ? safeName : `DownloaderZero_${safeName}`;
+    const tbFormat: MediaFormat = {
+      id: tbFile.id,
+      quality: tbFile.size || 'Original',
+      resolution: (tbFile.extension || 'mp4').toUpperCase(),
+      extension: (tbFile.extension || 'mp4') as any,
+      filesize: tbFile.size,
+      filesizeBytes: tbFile.sizeBytes,
+      url: tbFile.url,
+      type: tbFile.mediaType === 'audio' ? 'audio' : tbFile.mediaType === 'photos' ? 'photos' : 'video',
+      isDirect: true
+    };
     setErrorMessage(null);
-    resetProgressNotificationThrottle();
-    showDownloadProgressNotification({
-      title: tbFile.filename,
-      progress: 12,
-      statusText: `Mengunduh ${tbFile.filename}...`,
-      phase: 'downloading',
-      autoEnabled: autoNotificationRef.current
-    });
-
-    await withDownloadWebLock(async () => {
-      try {
-        const safeName = tbFile.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const filename = safeName.startsWith('DownloaderZero_') ? safeName : `DownloaderZero_${safeName}`;
-        const downloadHref = buildProxyHref(tbFile.url, filename, media, false);
-
-        const tbBlob = await fetchVerifiedMediaBlob(downloadHref, tbFile.extension || 'mp4', {
-          startPct: 12,
-          endPct: 98,
-          onProgress: (pct) => {
-            showDownloadProgressNotification({
-              title: tbFile.filename,
-              progress: pct,
-              phase: 'downloading',
-              autoEnabled: autoNotificationRef.current
-            });
-          }
-        });
-
-        triggerBlobDownload(tbBlob, filename);
-        setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'done' }));
-
-        const historyMediaType = tbFile.mediaType === 'audio' ? 'audio' : tbFile.mediaType === 'photos' ? 'photos' : 'video';
-        await saveDownloadedMedia({
-          sourceUrl: media.url,
-          platform: 'terabox',
-          title: tbFile.filename,
-          author: media.author || 'TeraBox Cloud',
-          thumbnail: tbFile.thumbnail || media.thumbnail || '',
-          duration: tbFile.duration || 0,
-          durationFormatted: tbFile.durationFormatted || '',
-          quality: tbFile.size || 'Original',
-          resolution: tbFile.extension.toUpperCase(),
-          mediaType: historyMediaType,
-          extension: (tbFile.extension as any) || 'mp4',
-          filename,
-          filesize: formatBytes(tbBlob.size),
-          filesizeBytes: tbBlob.size,
-          downloadUrl: tbFile.url,
-          blob: tbBlob
-        }).catch(() => {});
-
-        await loadHistory();
-        void logDownloadActivity({
-          platform: 'terabox',
-          url: media.url,
-          resolution: tbFile.extension.toUpperCase() || 'File',
-          status: 'berhasil',
-          mediaType: tbFile.mediaType || 'file',
-          title: tbFile.filename
-        });
-
-        await showDownloadResultNotification({
-          title: tbFile.filename,
-          subtitle: formatBytes(tbBlob.size),
-          success: true,
-          autoEnabled: autoNotificationRef.current
-        });
-      } catch (err: any) {
-        console.warn('[TeraBox] Single file download error:', err);
-        setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'error' }));
-        setErrorMessage(err?.message || `Gagal mengunduh "${tbFile.filename}".`);
-        await showDownloadResultNotification({
-          title: tbFile.filename,
-          subtitle: err?.message || `Gagal mengunduh "${tbFile.filename}".`,
-          success: false,
-          autoEnabled: autoNotificationRef.current
-        });
-      } finally {
-        activeDownloadInFlightRef.current = false;
-      }
+    setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'done' }));
+    dispatchBrowserFileDownload({
+      media,
+      targetFormat: tbFormat,
+      resolvedUrl: tbFile.url,
+      filename,
+      ext: tbFile.extension || 'mp4',
+      filesizeLabel: tbFile.size || 'Original',
+      noticeLabel: `Unduhan "${tbFile.filename}" dimulai di browser`
     });
   };
 
@@ -2781,12 +2849,9 @@ export default function App() {
     return fallbackUrl;
   };
 
-  // New UI ONLY: user selects a specific resolution / MP3 in Preview -> resolve & download directly inside web with verification & notifications
+  // New UI ONLY: hand selected single file directly to Chrome/browser Download Manager (NO web progress screen, stays in preview)
   const handleNewUiSelectDownloadFormat = async (targetFormat: MediaFormat) => {
-    if (berandaStage !== 'preview' || !preparedDownload || activeDownloadInFlightRef.current) return;
-    activeDownloadInFlightRef.current = true;
-    const abortCtrl = beginDownloadAbortController();
-    const { signal } = abortCtrl;
+    if (berandaStage !== 'preview' || !preparedDownload || resolvingFormatKey) return;
 
     const { media, resolvedUrl: currentResolvedUrl } = preparedDownload;
     const customKey = localStorage.getItem('dz_neoxr_api_key') || '';
@@ -2795,357 +2860,170 @@ export default function App() {
         ? media.tracks.find((t) => t.id === selectedSpotifyTrackId) || media.tracks[0]
         : undefined;
     const displayTitle = selectedTrack?.title || media.title || 'Media DownloaderZero';
+    const formatKey = targetFormat.id || targetFormat.resolution || targetFormat.quality;
 
     setErrorMessage(null);
-    setChromeDownloadHref(null);
-    setChromeDownloadFilename(null);
-    setBerandaStage('downloading');
-    setDownloadProgress(12);
-    setDownloadStatusText(`Menyiapkan ${targetFormat.resolution || targetFormat.quality || 'media'}...`);
-    resetProgressNotificationThrottle();
-    showDownloadProgressNotification({
-      title: displayTitle,
-      progress: 12,
-      statusText: `Menyiapkan ${targetFormat.resolution || targetFormat.quality || 'media'}...`,
-      phase: 'preparing',
-      autoEnabled: autoNotificationRef.current
-    });
+    setHasTriggeredDownload(true);
 
-    await withDownloadWebLock(async () => {
-      try {
-        let resolvedFormat: MediaFormat = targetFormat;
-        let finalUrl = targetFormat.url;
+    try {
+      let resolvedFormat: MediaFormat = targetFormat;
+      let finalUrl = targetFormat.url;
 
-        const cachedPrep = getCachedPrepared(media.url, targetFormat, serverMode, customKey);
-        if (cachedPrep) {
-          resolvedFormat = cachedPrep.format;
-          finalUrl = cachedPrep.resolvedUrl;
-        } else if (media.platform === 'spotify') {
-          finalUrl = finalUrl || currentResolvedUrl || media.url;
-        } else if (
-          targetFormat.resolution?.toLowerCase() === 'original' &&
-          currentResolvedUrl &&
-          currentResolvedUrl.startsWith('http')
-        ) {
-          finalUrl = currentResolvedUrl;
-        } else {
-          const needsServerRes =
-            !finalUrl ||
-            !finalUrl.startsWith('http') ||
-            Boolean(targetFormat.needsResolution);
+      const cachedPrep = getCachedPrepared(media.url, targetFormat, serverMode, customKey);
+      if (cachedPrep) {
+        resolvedFormat = cachedPrep.format;
+        finalUrl = cachedPrep.resolvedUrl;
+      } else if (media.platform === 'spotify') {
+        finalUrl = finalUrl || currentResolvedUrl || media.url;
+      } else if (
+        targetFormat.resolution?.toLowerCase() === 'original' &&
+        currentResolvedUrl &&
+        currentResolvedUrl.startsWith('http')
+      ) {
+        finalUrl = currentResolvedUrl;
+      } else {
+        const needsServerRes =
+          !finalUrl ||
+          !finalUrl.startsWith('http') ||
+          Boolean(targetFormat.needsResolution);
 
-          if (needsServerRes) {
-            try {
-              let latestPrepPct = 15;
-              const resolved = await resolveFormatStreamOnServer(
-                media,
-                targetFormat,
-                customKey,
-                (text) => {
-                  if (signal.aborted) return;
-                  setDownloadStatusText(text);
-                  showDownloadProgressNotification({
-                    title: displayTitle,
-                    progress: latestPrepPct,
-                    statusText: text,
-                    phase: 'preparing',
-                    autoEnabled: autoNotificationRef.current
-                  });
-                },
-                (pct) => {
-                  if (signal.aborted) return;
-                  const mapped = Math.min(35, Math.max(12, Math.round(pct * 0.35)));
-                  latestPrepPct = mapped;
-                  setDownloadProgress(mapped);
-                }
-              );
-              if (signal.aborted) throw createAbortError();
-              resolvedFormat = resolved.resolvedFormat;
-              finalUrl = resolved.finalUrl;
-              setCachedPrepared(media.url, resolvedFormat, serverMode, customKey, media, finalUrl);
-            } catch (resErr: any) {
-              if (signal.aborted || isDownloadAbortError(resErr)) throw createAbortError();
-              if (targetFormat.type === 'audio' && currentResolvedUrl && currentResolvedUrl.startsWith('http')) {
-                finalUrl = currentResolvedUrl;
-              } else {
-                throw resErr;
-              }
-            }
-          } else {
+        if (needsServerRes) {
+          setResolvingFormatKey(formatKey);
+          try {
+            const resolved = await resolveFormatStreamOnServer(media, targetFormat, customKey);
+            resolvedFormat = resolved.resolvedFormat;
+            finalUrl = resolved.finalUrl;
             setCachedPrepared(media.url, resolvedFormat, serverMode, customKey, media, finalUrl);
+          } catch (resErr: any) {
+            if (targetFormat.type === 'audio' && currentResolvedUrl && currentResolvedUrl.startsWith('http')) {
+              finalUrl = currentResolvedUrl;
+            } else {
+              throw resErr;
+            }
+          } finally {
+            setResolvingFormatKey(null);
           }
-        }
-
-        if (signal.aborted) throw createAbortError();
-        if (!finalUrl || !finalUrl.startsWith('http')) {
-          throw new Error('Tautan unduhan tidak tersedia dari server sumber saat ini.');
-        }
-
-        let latestDlPct = 35;
-        let latestDlText = 'Mengunduh berkas media asli...';
-        const dlResult = await executeSingleMediaDownload({
-          media,
-          targetFormat: resolvedFormat,
-          resolvedUrl: finalUrl,
-          startPct: 35,
-          signal,
-          onProgress: (pct) => {
-            if (signal.aborted) return;
-            latestDlPct = pct;
-            setDownloadProgress(pct);
-            showDownloadProgressNotification({
-              title: displayTitle,
-              progress: pct,
-              statusText: latestDlText,
-              phase: 'downloading',
-              autoEnabled: autoNotificationRef.current
-            });
-          },
-          onStatusText: (text) => {
-            if (signal.aborted) return;
-            latestDlText = text;
-            setDownloadStatusText(text);
-            showDownloadProgressNotification({
-              title: displayTitle,
-              progress: latestDlPct,
-              statusText: text,
-              phase: 'downloading',
-              autoEnabled: autoNotificationRef.current
-            });
-          }
-        });
-
-        if (signal.aborted) throw createAbortError();
-        setDownloadProgress(100);
-        setDownloadStatusText('Berkas asli berhasil diunduh!');
-        setCompletedLabel(dlResult.completedLabel);
-        setBerandaStage('completed');
-
-        await showDownloadResultNotification({
-          title: displayTitle,
-          subtitle: `${dlResult.resolution} · ${dlResult.filesize}`,
-          success: true,
-          autoEnabled: autoNotificationRef.current
-        });
-      } catch (err: any) {
-        if (signal.aborted || isDownloadAbortError(err)) {
-          return;
-        }
-        console.error('New UI verified web download error:', err);
-        void logDownloadActivity({
-          platform: media.platform,
-          url: media.url,
-          resolution: targetFormat.resolution || targetFormat.quality || '-',
-          status: 'gagal',
-          mediaType: targetFormat.type,
-          title: media.title || ''
-        });
-        invalidateCacheForUrl(media.url);
-        if (url.trim() && url.trim() !== media.url) {
-          invalidateCacheForUrl(url.trim());
-        }
-        setBerandaStage('preview');
-        setDownloadProgress(0);
-        setDownloadStatusText('');
-        setErrorMessage(err?.message || 'Gagal mengunduh media. Silakan coba kembali.');
-        await showDownloadResultNotification({
-          title: displayTitle,
-          subtitle: err?.message || 'Gagal mengunduh media.',
-          success: false,
-          autoEnabled: autoNotificationRef.current
-        });
-      } finally {
-        if (activeDownloadAbortRef.current === abortCtrl) {
-          activeDownloadAbortRef.current = null;
-          activeDownloadInFlightRef.current = false;
+        } else {
+          setCachedPrepared(media.url, resolvedFormat, serverMode, customKey, media, finalUrl);
         }
       }
-    });
+
+      if (!finalUrl || !finalUrl.startsWith('http')) {
+        throw new Error('Tautan unduhan tidak tersedia dari server sumber saat ini.');
+      }
+
+      const effectiveTitle = selectedTrack?.title || media.title || 'media';
+      const rawExt = resolvedFormat.extension || (resolvedFormat.type === 'audio' ? 'mp3' : resolvedFormat.type === 'photos' ? 'jpg' : 'mp4');
+      const ext =
+        resolvedFormat.type === 'photos' && rawExt === 'zip'
+          ? (/\.(png)(?:[?#]|$)/i.test(finalUrl) ? 'png' : 'jpg')
+          : rawExt;
+      const sanitizedTitle = effectiveTitle.slice(0, 40).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const rawResTag =
+        resolvedFormat.type === 'photos'
+          ? 'Ultra_HD'
+          : (resolvedFormat.resolution || resolvedFormat.quality.split(' ')[0] || (resolvedFormat.type === 'audio' ? 'Audio' : '1080p'));
+      const resTag = rawResTag.replace(/\s+/g, '_');
+      const filename = `DownloaderZero_${sanitizedTitle}_${resTag}.${ext}`;
+
+      const effectiveUrl =
+        media.platform === 'spotify' && selectedTrack
+          ? getSpotifyCanonicalTrackUrl(selectedTrack, finalUrl)
+          : resolvedFormat.type === 'photos' && media.images?.[0]?.startsWith('http')
+            ? media.images[0]
+            : finalUrl;
+
+      dispatchBrowserFileDownload({
+        media,
+        targetFormat:
+          resolvedFormat.type === 'photos'
+            ? { ...resolvedFormat, resolution: 'Ultra HD', quality: 'Foto Ultra HD' }
+            : resolvedFormat,
+        resolvedUrl: effectiveUrl,
+        filename,
+        trackOverride: selectedTrack,
+        ext,
+        noticeLabel: `Unduhan dimulai di browser (${resolvedFormat.resolution || rawResTag})`
+      });
+    } catch (err: any) {
+      setResolvingFormatKey(null);
+      console.error('Direct browser download error:', err);
+      void logDownloadActivity({
+        platform: media.platform,
+        url: media.url,
+        resolution: targetFormat.resolution || targetFormat.quality || '-',
+        status: 'gagal',
+        mediaType: targetFormat.type,
+        title: displayTitle
+      });
+      invalidateCacheForUrl(media.url);
+      if (url.trim() && url.trim() !== media.url) {
+        invalidateCacheForUrl(url.trim());
+      }
+      setErrorMessage(err?.message || 'Gagal menyiapkan tautan unduhan. Silakan coba kembali.');
+    }
   };
 
-  // Download 1 individual full song from Spotify playlist row button (verified web download)
+  // Download 1 individual full song from Spotify playlist row button (direct Chrome download)
   const handleDownloadSingleSpotifyTrack = async (track: AudioTrack) => {
-    if (!preparedDownload || activeDownloadInFlightRef.current) return;
-    activeDownloadInFlightRef.current = true;
-
+    if (!preparedDownload) return;
     const { media, format: targetFormat } = preparedDownload;
-    const trackId = track.id;
+    const effectiveUrl = getSpotifyCanonicalTrackUrl(track, media.url);
+    const brMatch =
+      (targetFormat?.resolution || '').match(/(320|256|192|128|64)/) ||
+      (targetFormat?.id || '').match(/(320|256|192|128|64)/) ||
+      String(selectedAudioQuality || '').match(/(320|256|192|128|64)/);
+    const activeKbps = brMatch ? brMatch[1] : '320';
+    const safeTitle = (track.title || 'Spotify_Track').slice(0, 40).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const filename = `DownloaderZero_${safeTitle}_${activeKbps}kbps.mp3`;
 
-    setSpotifyTrackStatuses((prev) => ({ ...prev, [trackId]: 'downloading' }));
     setErrorMessage(null);
-    resetProgressNotificationThrottle();
-    showDownloadProgressNotification({
-      title: track.title || media.title || 'Lagu Spotify',
-      progress: 15,
-      statusText: `Mengunduh ${track.title || 'lagu'}...`,
-      phase: 'downloading',
-      autoEnabled: autoNotificationRef.current
-    });
-
-    await withDownloadWebLock(async () => {
-      try {
-        const effectiveUrl = getSpotifyCanonicalTrackUrl(track, media.url);
-        const brMatch =
-          (targetFormat?.resolution || '').match(/(320|256|192|128|64)/) ||
-          (targetFormat?.id || '').match(/(320|256|192|128|64)/) ||
-          String(selectedAudioQuality || '').match(/(320|256|192|128|64)/);
-        const activeKbps = brMatch ? brMatch[1] : '320';
-        const safeTitle = (track.title || 'Spotify_Track').slice(0, 40).replace(/[^a-zA-Z0-9_-]/g, '_');
-        const filename = `DownloaderZero_${safeTitle}_${activeKbps}kbps.mp3`;
-        const downloadHref = buildProxyHref(effectiveUrl, filename, media, false, track, targetFormat);
-
-        const mp3Blob = await fetchVerifiedMediaBlob(downloadHref, 'mp3', {
-          startPct: 15,
-          endPct: 98,
-          onProgress: (pct) => {
-            showDownloadProgressNotification({
-              title: track.title || media.title || 'Lagu Spotify',
-              progress: pct,
-              phase: 'downloading',
-              autoEnabled: autoNotificationRef.current
-            });
-          }
-        });
-
-        triggerBlobDownload(mp3Blob, filename);
-        setSpotifyTrackStatuses((prev) => ({ ...prev, [trackId]: 'done' }));
-
-        await saveDownloadedMedia({
-          sourceUrl: effectiveUrl || media.url,
-          platform: 'spotify',
-          title: track.title || media.title,
-          author: track.artist || media.author,
-          artist: track.artist || media.author,
-          album: track.album || media.album,
-          thumbnail: track.thumbnail || media.thumbnail || '',
-          duration: track.duration || 200,
-          durationFormatted: track.durationFormatted || formatDuration(track.duration || 200),
-          quality: `${activeKbps} kbps (MP3 Lagu Penuh)`,
-          resolution: `${activeKbps} kbps`,
-          mediaType: 'audio',
-          extension: 'mp3',
-          filename,
-          filesize: formatBytes(mp3Blob.size),
-          filesizeBytes: mp3Blob.size,
-          downloadUrl: effectiveUrl,
-          blob: mp3Blob
-        }).catch(() => {});
-
-        await loadHistory();
-        void logDownloadActivity({
-          platform: 'spotify',
-          url: effectiveUrl,
-          resolution: `${activeKbps} kbps`,
-          status: 'berhasil',
-          mediaType: 'audio',
-          title: `${track.artist} - ${track.title}`
-        });
-
-        await showDownloadResultNotification({
-          title: track.title || media.title || 'Lagu Spotify',
-          subtitle: `${activeKbps} kbps · ${formatBytes(mp3Blob.size)}`,
-          success: true,
-          autoEnabled: autoNotificationRef.current
-        });
-      } catch (err: any) {
-        console.warn('[Spotify Playlist] Single track download error:', err);
-        setSpotifyTrackStatuses((prev) => ({ ...prev, [trackId]: 'error' }));
-        setErrorMessage(err?.message || `Gagal mengunduh "${track.title}".`);
-        await showDownloadResultNotification({
-          title: track.title || media.title || 'Lagu Spotify',
-          subtitle: err?.message || `Gagal mengunduh "${track.title}".`,
-          success: false,
-          autoEnabled: autoNotificationRef.current
-        });
-      } finally {
-        activeDownloadInFlightRef.current = false;
-      }
+    setSpotifyTrackStatuses((prev) => ({ ...prev, [track.id]: 'done' }));
+    dispatchBrowserFileDownload({
+      media,
+      targetFormat: {
+        ...targetFormat,
+        type: 'audio',
+        extension: 'mp3',
+        quality: `${activeKbps} kbps (MP3 Lagu Penuh)`,
+        resolution: `${activeKbps} kbps`
+      },
+      resolvedUrl: effectiveUrl,
+      filename,
+      trackOverride: track,
+      ext: 'mp3',
+      noticeLabel: `Unduhan "${track.title}" dimulai di browser (${activeKbps} kbps)`
     });
   };
 
-  // Download 1 individual slide photo by serial number (verified web download, never wraps in ZIP)
+  // Download 1 individual slide photo by serial number (direct Chrome download, never wraps in ZIP)
   const handleDownloadSingleSlidePhoto = async (photoUrl: string, slideIndex: number) => {
-    if (!preparedDownload || !photoUrl || !photoUrl.startsWith('http') || activeDownloadInFlightRef.current) return;
-    activeDownloadInFlightRef.current = true;
-
-    const { media } = preparedDownload;
+    if (!preparedDownload || !photoUrl || !photoUrl.startsWith('http')) return;
+    const { media, format: baseFormat } = preparedDownload;
     const slideNumber = slideIndex + 1;
+    const extMatch = photoUrl.match(/\.(png|jpg|jpeg)(?:[?#]|$)/i);
+    const rawExt = extMatch ? extMatch[1].toLowerCase() : 'jpg';
+    const ext: 'jpg' | 'png' = rawExt === 'png' ? 'png' : 'jpg';
 
-    setPhotoDownloadStatuses((prev) => ({ ...prev, [slideIndex]: 'downloading' }));
+    const sanitizedTitle = (media.title || 'Media_Foto').slice(0, 35).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const serialTag = String(slideNumber).padStart(2, '0');
+    const filename = `DownloaderZero_${sanitizedTitle}_foto_${serialTag}_Ultra_HD.${ext}`;
+
     setErrorMessage(null);
-    resetProgressNotificationThrottle();
-    showDownloadProgressNotification({
-      title: `${media.title || 'Foto'} #${slideNumber}`,
-      progress: 20,
-      statusText: `Mengunduh Foto #${slideNumber}...`,
-      phase: 'downloading',
-      autoEnabled: autoNotificationRef.current
-    });
-
-    await withDownloadWebLock(async () => {
-      try {
-        const extMatch = photoUrl.match(/\.(png|jpg|jpeg)(?:[?#]|$)/i);
-        const rawExt = extMatch ? extMatch[1].toLowerCase() : 'jpg';
-        const ext: 'jpg' | 'png' = rawExt === 'png' ? 'png' : 'jpg';
-
-        const sanitizedTitle = (media.title || 'Media_Foto').slice(0, 35).replace(/[^a-zA-Z0-9_-]/g, '_');
-        const serialTag = String(slideNumber).padStart(2, '0');
-        const activePhotoResLabel = 'Ultra HD';
-        const activeResSlug = 'Ultra_HD';
-        const filename = `DownloaderZero_${sanitizedTitle}_foto_${serialTag}_${activeResSlug}.${ext}`;
-        const downloadHref = buildProxyHref(photoUrl, filename, media, false);
-
-        const photoBlob = await fetchVerifiedMediaBlob(downloadHref, ext);
-
-        triggerBlobDownload(photoBlob, filename);
-        setPhotoDownloadStatuses((prev) => ({ ...prev, [slideIndex]: 'done' }));
-
-        await saveDownloadedMedia({
-          sourceUrl: media.url,
-          platform: media.platform,
-          title: `${media.title || 'Foto Slide'} (Foto #${slideNumber})`,
-          author: media.author || media.platform,
-          thumbnail: photoUrl || media.thumbnail || '',
-          quality: `Foto #${slideNumber} · ${activePhotoResLabel}`,
-          resolution: `Foto #${slideNumber} (${activePhotoResLabel})`,
-          mediaType: 'photos',
-          extension: ext,
-          filename,
-          filesize: formatBytes(photoBlob.size),
-          filesizeBytes: photoBlob.size,
-          downloadUrl: photoUrl,
-          blob: photoBlob
-        }).catch(() => {});
-
-        await loadHistory();
-        void logDownloadActivity({
-          platform: media.platform,
-          url: media.url,
-          resolution: `Foto #${slideNumber} ${activePhotoResLabel}`,
-          status: 'berhasil',
-          mediaType: 'photos',
-          title: `${media.title || 'Foto Slide'} #${slideNumber}`
-        });
-
-        await showDownloadResultNotification({
-          title: `${media.title || 'Foto Slide'} (#${slideNumber})`,
-          subtitle: `${activePhotoResLabel} · ${formatBytes(photoBlob.size)}`,
-          success: true,
-          autoEnabled: autoNotificationRef.current
-        });
-      } catch (err: any) {
-        console.warn('[Photo Slide] Single photo download error:', err);
-        setPhotoDownloadStatuses((prev) => ({ ...prev, [slideIndex]: 'error' }));
-        setErrorMessage(err?.message || `Gagal mengunduh Foto #${slideNumber}.`);
-        await showDownloadResultNotification({
-          title: `${media.title || 'Foto Slide'} (#${slideNumber})`,
-          subtitle: err?.message || `Gagal mengunduh Foto #${slideNumber}.`,
-          success: false,
-          autoEnabled: autoNotificationRef.current
-        });
-      } finally {
-        activeDownloadInFlightRef.current = false;
-      }
+    setPhotoDownloadStatuses((prev) => ({ ...prev, [slideIndex]: 'done' }));
+    dispatchBrowserFileDownload({
+      media,
+      targetFormat: {
+        ...baseFormat,
+        type: 'photos',
+        extension: ext,
+        quality: `Foto #${slideNumber} · Ultra HD`,
+        resolution: 'Ultra HD'
+      },
+      resolvedUrl: photoUrl,
+      filename,
+      ext,
+      noticeLabel: `Unduhan Foto #${slideNumber} dimulai di browser`
     });
   };
 
@@ -3495,46 +3373,126 @@ export default function App() {
   };
 
   // Execute actual download when user clicks the "Download" button in BerandaResultView
+  // Single files -> instant Chrome native download (NO downloading screen).
+  // ZIP / multi-file archives -> keep web downloading progress screen with Cancel button.
   const handleExecuteActualDownload = async () => {
     if (berandaStage !== 'preview' || !preparedDownload || activeDownloadInFlightRef.current) return;
+    const { media, format: targetFormat, resolvedUrl } = preparedDownload;
+
+    // Single TeraBox file -> direct Chrome download (no web downloading screen)
+    if (media.platform === 'terabox') {
+      const tbFiles = media.files && media.files.length > 0
+        ? media.files
+        : [{
+            id: media.id,
+            filename: media.title || 'TeraBox_File.mp4',
+            size: targetFormat.filesize,
+            sizeBytes: targetFormat.filesizeBytes,
+            extension: targetFormat.extension || 'mp4',
+            thumbnail: media.thumbnail,
+            duration: media.duration,
+            durationFormatted: media.durationFormatted,
+            url: resolvedUrl || targetFormat.url,
+            mediaType: targetFormat.type === 'audio' ? 'audio' as const : targetFormat.type === 'photos' ? 'photos' as const : 'video' as const
+          }];
+
+      if (tbFiles.length === 1) {
+        const tbFile = tbFiles[0];
+        const safeName = tbFile.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const filename = safeName.startsWith('DownloaderZero_') ? safeName : `DownloaderZero_${safeName}`;
+        setErrorMessage(null);
+        setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'done' }));
+        dispatchBrowserFileDownload({
+          media,
+          targetFormat: {
+            ...targetFormat,
+            resolution: (tbFile.extension || 'mp4').toUpperCase(),
+            extension: (tbFile.extension || 'mp4') as any,
+            quality: tbFile.size || 'Original',
+            filesize: tbFile.size,
+            filesizeBytes: tbFile.sizeBytes
+          },
+          resolvedUrl: tbFile.url,
+          filename,
+          ext: tbFile.extension || 'mp4',
+          filesizeLabel: tbFile.size || 'Original',
+          noticeLabel: `Unduhan "${tbFile.filename}" dimulai di browser`
+        });
+        return;
+      }
+    }
+
+    // Single non-ZIP media (single video, audio, Spotify track, or single photo) -> direct Chrome download
+    const isPhotoZip = Boolean(targetFormat.type === 'photos' && media.images && media.images.length > 1);
+    const isTeraboxZip = Boolean(media.platform === 'terabox' && media.files && media.files.length > 1);
+    if (!isPhotoZip && !isTeraboxZip) {
+      const selectedTrack =
+        media.platform === 'spotify' && media.tracks && media.tracks.length > 0
+          ? media.tracks.find((t) => t.id === selectedSpotifyTrackId) || media.tracks[0]
+          : undefined;
+      const effectiveTitle = selectedTrack?.title || media.title || 'media';
+      let effectiveUrl = resolvedUrl;
+      if (media.platform === 'spotify' && selectedTrack) {
+        effectiveUrl = getSpotifyCanonicalTrackUrl(selectedTrack, resolvedUrl || media.url);
+      } else if (targetFormat.type === 'photos') {
+        const singlePhotoUrl = (media.images && media.images[0]) || resolvedUrl;
+        if (singlePhotoUrl && singlePhotoUrl.startsWith('http')) {
+          effectiveUrl = singlePhotoUrl;
+        }
+      }
+      const rawExt = targetFormat.extension || (targetFormat.type === 'audio' ? 'mp3' : targetFormat.type === 'photos' ? 'jpg' : 'mp4');
+      const ext =
+        targetFormat.type === 'photos' && rawExt === 'zip'
+          ? (/\.(png)(?:[?#]|$)/i.test(effectiveUrl) ? 'png' : 'jpg')
+          : rawExt;
+      const sanitizedTitle = effectiveTitle.slice(0, 40).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const rawResTag =
+        targetFormat.type === 'photos'
+          ? 'Ultra_HD'
+          : (targetFormat.resolution || targetFormat.quality.split(' ')[0] || (targetFormat.type === 'audio' ? 'Audio' : '1080p'));
+      const filename = `DownloaderZero_${sanitizedTitle}_${rawResTag.replace(/\s+/g, '_')}.${ext}`;
+      setErrorMessage(null);
+      dispatchBrowserFileDownload({
+        media,
+        targetFormat:
+          targetFormat.type === 'photos'
+            ? { ...targetFormat, resolution: 'Ultra HD', quality: 'Foto Ultra HD' }
+            : targetFormat,
+        resolvedUrl: effectiveUrl,
+        filename,
+        trackOverride: selectedTrack,
+        ext,
+        noticeLabel: `Unduhan dimulai di browser (${targetFormat.resolution || rawResTag})`
+      });
+      return;
+    }
+
+    // ZIP Downloads ONLY (TeraBox multi-file ZIP & Photo Slideshow ZIP) keep full web progress screen
     activeDownloadInFlightRef.current = true;
     const abortCtrl = beginDownloadAbortController();
     const { signal } = abortCtrl;
 
-    const { media, format: targetFormat, resolvedUrl } = preparedDownload;
     setErrorMessage(null);
     setChromeDownloadHref(null);
     setChromeDownloadFilename(null);
+    setHasTriggeredDownload(true);
     setBerandaStage('downloading');
     setDownloadProgress(12);
-    setDownloadStatusText('Mengunduh berkas media asli...');
+    setDownloadStatusText('Mengemas arsip ZIP...');
     resetProgressNotificationThrottle();
     showDownloadProgressNotification({
       title: media.title || 'Media DownloaderZero',
       progress: 12,
-      statusText: 'Mengunduh berkas media asli...',
+      statusText: 'Mengemas arsip ZIP...',
       phase: 'downloading',
       autoEnabled: autoNotificationRef.current
     });
 
     await withDownloadWebLock(async () => {
       try {
-        // CASE A: TeraBox primary button (downloads ALL files as 1 ZIP when multiple exist, or 1 file directly)
+        // CASE A: TeraBox multiple-file ZIP
         if (media.platform === 'terabox') {
-          const allFiles = media.files && media.files.length > 0
-            ? media.files
-            : [{
-                id: media.id,
-                filename: media.title || 'TeraBox_File.mp4',
-                size: targetFormat.filesize,
-                sizeBytes: targetFormat.filesizeBytes,
-                extension: targetFormat.extension || 'mp4',
-                thumbnail: media.thumbnail,
-                duration: media.duration,
-                durationFormatted: media.durationFormatted,
-                url: resolvedUrl || targetFormat.url,
-                mediaType: targetFormat.type === 'audio' ? 'audio' as const : targetFormat.type === 'photos' ? 'photos' as const : 'video' as const
-              }];
+          const allFiles = media.files && media.files.length > 0 ? media.files : [];
 
           if (allFiles.length === 1) {
             const tbFile = allFiles[0];
@@ -4298,6 +4256,13 @@ export default function App() {
                 onCancelDownload={handleCancelDownload}
                 onBackToHome={handleBackFromPreview}
                 onRefreshPreviewUrl={handleRefreshPreviewUrl}
+                hasTriggeredDownload={hasTriggeredDownload}
+                directDownloadNotice={directDownloadNotice}
+                resolvingFormatKey={resolvingFormatKey}
+                onAnalyzeNextUrl={(nextUrl) => {
+                  void handleDownloadButtonClick(nextUrl, true);
+                }}
+                isAnalyzingNextUrl={isLoading}
                 uiMode={uiMode}
               />
             </section>
@@ -4314,7 +4279,7 @@ export default function App() {
                   selectedPlatform={selectedPlatform}
                   errorMessage={errorMessage}
                   onClearError={handleClearError}
-                  onDownloadClick={handleDownloadButtonClick}
+                  onDownloadClick={() => { void handleDownloadButtonClick(); }}
                   isLoading={isLoading}
                   uiMode={uiMode}
                   autoClipboard={autoClipboard}

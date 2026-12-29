@@ -24,7 +24,10 @@ import {
   AlertCircle,
   Disc3,
   Folder,
-  X
+  X,
+  Link2,
+  Clipboard,
+  ScanSearch
 } from 'lucide-react';
 import type { MediaMetadata, MediaFormat, TeraboxFile, AudioTrack, ServerMode, UiMode } from '../types/index.ts';
 import { formatCount } from '../services/scraper.ts';
@@ -80,6 +83,11 @@ interface BerandaResultViewProps {
   onCancelDownload?: () => void;
   onBackToHome: () => void;
   onRefreshPreviewUrl?: () => Promise<string | null>;
+  hasTriggeredDownload?: boolean;
+  directDownloadNotice?: string | null;
+  resolvingFormatKey?: string | null;
+  onAnalyzeNextUrl?: (nextUrl: string) => void;
+  isAnalyzingNextUrl?: boolean;
   uiMode?: UiMode;
 }
 
@@ -458,6 +466,164 @@ const AudioPreviewCard: React.FC<AudioPreviewCardProps> = React.memo(({
   );
 });
 
+interface NextUrlComposerCardProps {
+  onSubmitUrl: (url: string) => void;
+  isAnalyzing?: boolean;
+  noticeText?: string | null;
+}
+
+const NextUrlComposerCard: React.FC<NextUrlComposerCardProps> = React.memo(({
+  onSubmitUrl,
+  isAnalyzing = false,
+  noticeText = null
+}) => {
+  const [nextUrl, setNextUrl] = useState<string>('');
+  const [localError, setLocalError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const hasUrl = Boolean(nextUrl.trim());
+  const detectedName = (() => {
+    const u = nextUrl.trim().toLowerCase();
+    if (!u) return '';
+    if (u.includes('youtube.com') || u.includes('youtu.be')) return 'YouTube';
+    if (u.includes('tiktok.com')) return 'TikTok';
+    if (u.includes('instagram.com') || u.includes('instagr.am')) return 'Instagram';
+    if (u.includes('facebook.com') || u.includes('fb.watch') || u.includes('fb.com')) return 'Facebook';
+    if (u.includes('twitter.com') || u.includes('x.com')) return 'Twitter (X)';
+    if (u.includes('pinterest.') || u.includes('pin.it')) return 'Pinterest';
+    if (u.includes('spotify.com') || u.includes('spotify.link')) return 'Spotify';
+    if (u.includes('terabox') || u.includes('1024terabox') || u.includes('4funbox') || u.includes('nephobox') || u.includes('mirrobox') || u.includes('tibibox')) return 'TeraBox';
+    return '';
+  })();
+
+  const handlePaste = async () => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+      inputRef.current?.focus();
+      return;
+    }
+    try {
+      const text = await navigator.clipboard.readText();
+      const trimmed = (text || '').trim();
+      if (trimmed) {
+        const match = trimmed.match(/https?:\/\/[^\s<>"'`]+/i);
+        setNextUrl(match ? match[0].replace(/[),.;!?]+$/, '') : trimmed);
+        setLocalError(null);
+      }
+    } catch {
+      inputRef.current?.focus();
+    }
+  };
+
+  const handleSubmit = () => {
+    const trimmed = nextUrl.trim();
+    if (!trimmed) {
+      setLocalError('Tempel tautan terlebih dahulu.');
+      inputRef.current?.focus();
+      return;
+    }
+    setLocalError(null);
+    onSubmitUrl(trimmed);
+  };
+
+  return (
+    <div className="w-full space-y-2 dz-animate-enter-fast">
+      {noticeText && (
+        <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <span className="truncate font-medium">{noticeText}</span>
+        </div>
+      )}
+
+      <div className="w-full rounded-xl bg-white dark:bg-[#151e2e] border border-slate-200 dark:border-slate-800 focus-within:border-blue-500 dark:focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-500/15 shadow-sm shadow-slate-900/5 dark:shadow-black/25 overflow-hidden transition-[border-color,box-shadow] duration-150">
+        <div className="px-3.5 sm:px-4 h-14 sm:h-[58px] flex items-center gap-3">
+          <Link2
+            className={`w-[18px] h-[18px] shrink-0 transition-colors duration-150 ${
+              hasUrl ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400 dark:text-slate-500'
+            }`}
+          />
+          <input
+            ref={inputRef}
+            type="url"
+            value={nextUrl}
+            onChange={(e) => {
+              setNextUrl(e.target.value);
+              if (localError) setLocalError(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleSubmit();
+              }
+            }}
+            placeholder="Tempel link video, audio, atau foto lain..."
+            className="flex-1 bg-transparent text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 text-sm sm:text-[15px] focus:outline-none min-w-0"
+          />
+          {nextUrl ? (
+            <button
+              type="button"
+              onClick={() => {
+                setNextUrl('');
+                setLocalError(null);
+              }}
+              className="w-10 h-10 sm:w-9 sm:h-9 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              title="Hapus tautan"
+              aria-label="Hapus tautan"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handlePaste}
+              className="h-10 sm:h-9 px-3.5 sm:px-3 rounded-lg bg-slate-100 hover:bg-blue-50 dark:bg-slate-800 dark:hover:bg-blue-950/60 text-slate-700 hover:text-blue-700 dark:text-slate-200 dark:hover:text-blue-300 text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer active:scale-95 transition-all duration-150 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              title="Tempel tautan dari papan klip"
+              aria-label="Tempel tautan dari papan klip"
+            >
+              <Clipboard className="w-3.5 h-3.5" />
+              <span>Tempel</span>
+            </button>
+          )}
+        </div>
+
+        <div className="px-3 sm:px-3.5 py-2.5 bg-slate-50/80 dark:bg-slate-900/40 border-t border-slate-100 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+          <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 px-0.5 truncate leading-snug">
+            {localError ? (
+              <span className="text-red-600 dark:text-red-400 font-medium">{localError}</span>
+            ) : detectedName ? (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="font-semibold text-blue-600 dark:text-blue-400">{detectedName}</span>
+                <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">·</span>
+                <span>Tekan Enter atau ketuk Analisis</span>
+              </span>
+            ) : (
+              <span>Ingin unduh lainnya? Tempel tautan di sini</span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={isAnalyzing}
+            onClick={handleSubmit}
+            className="group w-full sm:w-auto sm:min-w-[136px] h-10 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 active:bg-blue-800 active:scale-[0.98] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all duration-150 cursor-pointer disabled:opacity-65 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#151e2e]"
+          >
+            {isAnalyzing ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>Menganalisis...</span>
+              </>
+            ) : (
+              <>
+                <ScanSearch className="w-4 h-4 stroke-[2.25] shrink-0 transition-transform duration-150 group-hover:scale-105" />
+                <span>Analisis</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+});
+
 export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   stage,
   prepared,
@@ -491,6 +657,11 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   onCancelDownload,
   onBackToHome,
   onRefreshPreviewUrl,
+  hasTriggeredDownload = false,
+  directDownloadNotice = null,
+  resolvingFormatKey = null,
+  onAnalyzeNextUrl,
+  isAnalyzingNextUrl = false,
   uiMode = 'new'
 }) => {
   const isNew = uiMode === 'new';
@@ -498,6 +669,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   const format = prepared?.format;
 
   const [photoIndex, setPhotoIndex] = useState<number>(0);
+  const [localDownloadTriggered, setLocalDownloadTriggered] = useState<boolean>(false);
   const [videoError, setVideoError] = useState<boolean>(false);
   const [isVideoBuffering, setIsVideoBuffering] = useState<boolean>(true);
   const [showFastSwitchHint, setShowFastSwitchHint] = useState<boolean>(false);
@@ -546,10 +718,13 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
     setVideoDimensions(null);
     setThumbHintDimensions(null);
     setPhotoDimensions({});
+    setLocalDownloadTriggered(false);
     if (teraboxFiles.length > 0) {
       setActiveTeraboxPreviewId(teraboxFiles[0].id);
     }
   }, [media?.id, prepared?.previewProxyUrl]);
+
+  const showNextUrlComposer = Boolean(onAnalyzeNextUrl && (hasTriggeredDownload || localDownloadTriggered));
 
   // Determine active Spotify track if playlist
   const spotifyTracks: AudioTrack[] = media?.tracks || [];
@@ -1924,6 +2099,15 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
               </div>
             </div>
 
+            {/* Inline URL composer below stats (appears only after user taps Download) */}
+            {showNextUrlComposer && onAnalyzeNextUrl && (
+              <NextUrlComposerCard
+                onSubmitUrl={onAnalyzeNextUrl}
+                isAnalyzing={isAnalyzingNextUrl}
+                noticeText={directDownloadNotice}
+              />
+            )}
+
             {/* Error Notice */}
             {errorMessage && (
               <div className="px-3.5 py-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-200 text-xs flex items-start gap-2">
@@ -1955,7 +2139,10 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                     {activePhotos[photoIndex] && (
                       <button
                         type="button"
-                        onClick={() => onDownloadSinglePhoto?.(activePhotos[photoIndex], photoIndex)}
+                        onClick={() => {
+                          setLocalDownloadTriggered(true);
+                          onDownloadSinglePhoto?.(activePhotos[photoIndex], photoIndex);
+                        }}
                         className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 active:bg-slate-100 dark:active:bg-slate-800/70 transition-colors cursor-pointer text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
                       >
                         <div className="flex items-center gap-3 min-w-0">
@@ -2004,12 +2191,21 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                 ) : (
                   generalOptions.map((opt) => {
                     const IconComp = opt.kind === 'audio' ? Music : opt.kind === 'photos' ? ImageIcon : Film;
+                    const optResolveId = opt.format.id || opt.format.resolution || opt.key;
+                    const isResolvingThis = Boolean(
+                      resolvingFormatKey &&
+                      (resolvingFormatKey === optResolveId || resolvingFormatKey === opt.format.resolution || resolvingFormatKey === opt.key)
+                    );
                     return (
                       <button
                         key={opt.key}
                         type="button"
-                        onClick={() => onSelectNewUiFormat?.(opt.format)}
-                        className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 active:bg-slate-100 dark:active:bg-slate-800/70 transition-colors cursor-pointer text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+                        disabled={Boolean(resolvingFormatKey)}
+                        onClick={() => {
+                          setLocalDownloadTriggered(true);
+                          onSelectNewUiFormat?.(opt.format);
+                        }}
+                        className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 active:bg-slate-100 dark:active:bg-slate-800/70 transition-colors cursor-pointer text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 disabled:opacity-65 disabled:cursor-wait"
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           <span className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
@@ -2026,7 +2222,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                               {opt.label}
                             </span>
                             <span className="text-[11px] text-slate-500 dark:text-slate-400 block truncate tabular-nums">
-                              {opt.subtitle}
+                              {isResolvingThis ? 'Menyiapkan tautan unduhan...' : opt.subtitle}
                             </span>
                           </div>
                         </div>
@@ -2036,8 +2232,17 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                             ? 'bg-emerald-600 group-hover:bg-emerald-700 text-white'
                             : 'bg-blue-600 group-hover:bg-blue-700 text-white'
                         }`}>
-                          <Download className="w-3.5 h-3.5 stroke-[2.2]" />
-                          <span>Unduh</span>
+                          {isResolvingThis ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Siap...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Download className="w-3.5 h-3.5 stroke-[2.2]" />
+                              <span>Unduh</span>
+                            </>
+                          )}
                         </span>
                       </button>
                     );
@@ -2520,6 +2725,15 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
             </div>
           </div>
         )}
+
+        {/* Inline URL composer below stats / info (appears only after user taps Download) */}
+        {showNextUrlComposer && onAnalyzeNextUrl && (
+          <NextUrlComposerCard
+            onSubmitUrl={onAnalyzeNextUrl}
+            isAnalyzing={isAnalyzingNextUrl}
+            noticeText={directDownloadNotice}
+          />
+        )}
       </div>
 
       {/* ZONE 4: Standalone File / Track Selector Section (TeraBox unlimited checkboxes + per-file download, Spotify 1 track) */}
@@ -2857,7 +3071,10 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
             <div className="space-y-2.5">
               <button
                 type="button"
-                onClick={onClickDownload}
+                onClick={() => {
+                  setLocalDownloadTriggered(true);
+                  onClickDownload();
+                }}
                 className="w-full min-h-[54px] px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center justify-between gap-3 transition-colors duration-150 text-sm sm:text-base cursor-pointer disabled:opacity-50"
               >
                 <span className="inline-flex items-center gap-2.5 min-w-0">

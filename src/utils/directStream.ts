@@ -289,3 +289,53 @@ export function getOriginForPreconnect(rawUrl?: string | null): string | null {
     return null;
   }
 }
+
+/**
+ * Checks whether a remote CDN URL already instructs the browser to download
+ * as an attachment (so triggering it directly won't hijack the tab with an inline video player).
+ */
+export function canTriggerDirectCdnAttachment(rawUrl?: string | null): boolean {
+  if (!isDirectCdnVideoUrl(rawUrl) || isSignedUrlExpired(rawUrl)) return false;
+  try {
+    const parsed = new URL(rawUrl!.trim());
+    const disp = (parsed.searchParams.get('response-content-disposition') || '').toLowerCase();
+    if (disp.includes('attachment')) return true;
+    const dl = (
+      parsed.searchParams.get('dl') ||
+      parsed.searchParams.get('download') ||
+      parsed.searchParams.get('force_download') ||
+      parsed.searchParams.get('attachment') ||
+      ''
+    ).toLowerCase();
+    if (dl === '1' || dl === 'true') return true;
+    const host = parsed.hostname.toLowerCase();
+    if (host.includes('pcs.baidu.com') || host.includes('1024tera.com') || host.includes('terabox')) {
+      return parsed.pathname.includes('/file/') || parsed.searchParams.has('fin');
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Hands a download URL straight to Chrome / the browser's native download manager
+ * without buffering bytes into JavaScript memory or navigating away from the app.
+ */
+export function triggerNativeBrowserDownload(href: string, filename: string): void {
+  if (typeof document === 'undefined' || !href) return;
+  const link = document.createElement('a');
+  link.style.display = 'none';
+  link.href = href;
+  if (filename) {
+    link.download = filename;
+  }
+  link.rel = 'noopener noreferrer';
+  document.body.appendChild(link);
+  link.click();
+  window.setTimeout(() => {
+    try {
+      link.remove();
+    } catch {}
+  }, 1500);
+}
