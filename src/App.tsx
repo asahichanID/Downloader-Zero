@@ -1397,6 +1397,49 @@ export default function App() {
     setChromeDownloadFilename(null);
   }, []);
 
+  // Re-resolve a fresh direct CDN URL (tiny JSON response only, zero video bytes proxied)
+  const handleRefreshPreviewUrl = useCallback(async (): Promise<string | null> => {
+    if (!preparedDownload?.media || !preparedDownload?.format) return null;
+    try {
+      const customKey = localStorage.getItem('dz_neoxr_api_key') || '';
+      const staleFormat: MediaFormat = {
+        ...preparedDownload.format,
+        url: '',
+        needsResolution: true
+      };
+      const { resolvedFormat, finalUrl } = await resolveFormatStreamOnServer(
+        preparedDownload.media,
+        staleFormat,
+        customKey
+      );
+      if (finalUrl && finalUrl.startsWith('http')) {
+        const ext = resolvedFormat.extension || (resolvedFormat.type === 'audio' ? 'mp3' : 'mp4');
+        const nextProxyUrl = buildProxyHref(
+          finalUrl,
+          `preview.${ext}`,
+          preparedDownload.media,
+          true,
+          undefined,
+          resolvedFormat
+        );
+        setPreparedDownload((prev) =>
+          prev && prev.media.url === preparedDownload.media.url
+            ? {
+                ...prev,
+                format: resolvedFormat,
+                resolvedUrl: finalUrl,
+                previewProxyUrl: nextProxyUrl
+              }
+            : prev
+        );
+        return finalUrl;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, [preparedDownload, serverMode, selectedAudioQuality]);
+
   // Resolve a single requested MediaFormat on the backend (/api/start-job -> /api/progress -> fallbacks)
   const resolveFormatStreamOnServer = async (
     media: MediaMetadata,
@@ -4070,6 +4113,7 @@ export default function App() {
                 chromeDownloadFilename={isNewUi ? chromeDownloadFilename : null}
                 onFinishNow={finishInstantDownloadReset}
                 onBackToHome={handleBackFromPreview}
+                onRefreshPreviewUrl={handleRefreshPreviewUrl}
                 uiMode={uiMode}
               />
             </section>

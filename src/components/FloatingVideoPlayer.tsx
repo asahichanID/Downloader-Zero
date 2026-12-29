@@ -1,6 +1,7 @@
 import React, { useRef, useState, useEffect, useMemo } from 'react';
 import { X, Download, Check, Copy } from 'lucide-react';
 import type { HistoryItem } from '../types/index.ts';
+import { isDirectCdnVideoUrl, isSignedUrlExpired } from '../utils/directStream.ts';
 
 interface FloatingVideoPlayerProps {
   item: HistoryItem | null;
@@ -14,17 +15,21 @@ export const FloatingVideoPlayer: React.FC<FloatingVideoPlayerProps> = React.mem
   onDownloadAgain
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const savedTimeRef = useRef<number>(0);
   const [isCopied, setIsCopied] = useState<boolean>(false);
   const [blobUrl, setBlobUrl] = useState<string>('');
-  const [forceProxy, setForceProxy] = useState<boolean>(false);
+  const [streamTier, setStreamTier] = useState<'blob' | 'direct' | 'proxy'>('blob');
   const [playbackError, setPlaybackError] = useState<string | null>(null);
 
   useEffect(() => {
-    setForceProxy(false);
+    savedTimeRef.current = 0;
     setPlaybackError(null);
 
     if (!item?.blob) {
       setBlobUrl('');
+      const canUseDirect =
+        isDirectCdnVideoUrl(item?.downloadUrl) && !isSignedUrlExpired(item?.downloadUrl);
+      setStreamTier(canUseDirect ? 'direct' : 'proxy');
       return;
     }
 
@@ -32,10 +37,18 @@ export const FloatingVideoPlayer: React.FC<FloatingVideoPlayerProps> = React.mem
     const typedBlob = item.blob.type === mime ? item.blob : new Blob([item.blob], { type: mime });
     const objectUrl = URL.createObjectURL(typedBlob);
     setBlobUrl(objectUrl);
+    setStreamTier('blob');
 
     return () => {
       URL.revokeObjectURL(objectUrl);
     };
+  }, [item]);
+
+  const directUrl = useMemo(() => {
+    if (!item?.downloadUrl) return '';
+    return isDirectCdnVideoUrl(item.downloadUrl) && !isSignedUrlExpired(item.downloadUrl)
+      ? item.downloadUrl.trim()
+      : '';
   }, [item]);
 
   const proxyUrl = useMemo(() => {
@@ -46,7 +59,12 @@ export const FloatingVideoPlayer: React.FC<FloatingVideoPlayerProps> = React.mem
     return `/api/proxy-download?url=${encodeURIComponent(target)}&filename=${encodeURIComponent(filename)}&platform=${encodeURIComponent(item.platform)}&sourceUrl=${encodeURIComponent(item.sourceUrl || '')}${item.resolution ? `&res=${encodeURIComponent(item.resolution)}` : ''}&inline=1`;
   }, [item]);
 
-  const activeSrc = (!forceProxy && blobUrl) ? blobUrl : proxyUrl;
+  const activeSrc =
+    streamTier === 'blob' && blobUrl
+      ? blobUrl
+      : streamTier === 'direct' && directUrl
+        ? directUrl
+        : proxyUrl;
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -105,19 +123,49 @@ export const FloatingVideoPlayer: React.FC<FloatingVideoPlayerProps> = React.mem
         {/* Video Container */}
         <div className="relative aspect-video w-full rounded-2xl overflow-hidden bg-black border border-blue-900/40 shadow-inner flex items-center justify-center">
           {playbackError ? (
-            <p className="text-xs text-slate-300 px-4 text-center">{playbackError}</p>
+            <div className="flex flex-col items-center gap-2.5 px-4 text-center">
+              <p className="text-xs text-slate-300">{playbackError}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlaybackError(null);
+                  setStreamTier(blobUrl ? 'blob' : directUrl ? 'direct' : 'proxy');
+                }}
+                className="px-3.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-semibold cursor-pointer"
+              >
+                Coba Lagi
+              </button>
+            </div>
           ) : (
             <video
               ref={videoRef}
+              key={`${streamTier}_${activeSrc}`}
               src={activeSrc}
               poster={item.thumbnail}
               autoPlay
               playsInline
               preload="auto"
               controls
+              onLoadedMetadata={(e) => {
+                const v = e.currentTarget;
+                if (savedTimeRef.current > 0.5 && v.duration && savedTimeRef.current < v.duration - 0.5) {
+                  try {
+                    v.currentTime = savedTimeRef.current;
+                  } catch {}
+                }
+              }}
+              onTimeUpdate={(e) => {
+                const t = e.currentTarget.currentTime;
+                if (t > 0 && !isNaN(t)) savedTimeRef.current = t;
+              }}
               onError={() => {
-                if (!forceProxy && blobUrl && proxyUrl) {
-                  setForceProxy(true);
+                if (videoRef.current?.currentTime) {
+                  savedTimeRef.current = videoRef.current.currentTime;
+                }
+                if (streamTier === 'blob' && directUrl) {
+                  setStreamTier('direct');
+                } else if (streamTier !== 'proxy' && proxyUrl) {
+                  setStreamTier('proxy');
                 } else {
                   setPlaybackError('Video tidak dapat diputar di browser ini. Gunakan tombol Unduh Lagi.');
                 }

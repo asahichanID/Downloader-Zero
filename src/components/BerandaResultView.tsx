@@ -27,6 +27,12 @@ import {
 } from 'lucide-react';
 import type { MediaMetadata, MediaFormat, TeraboxFile, AudioTrack, ServerMode, UiMode } from '../types/index.ts';
 import { formatCount } from '../services/scraper.ts';
+import {
+  isDirectCdnVideoUrl,
+  isSignedUrlExpired,
+  pickBestDirectPreviewUrl,
+  getOriginForPreconnect
+} from '../utils/directStream.ts';
 
 export type BerandaStage = 'idle' | 'preparing' | 'preview' | 'downloading' | 'completed';
 
@@ -68,6 +74,7 @@ interface BerandaResultViewProps {
   chromeDownloadFilename?: string | null;
   onFinishNow?: () => void;
   onBackToHome: () => void;
+  onRefreshPreviewUrl?: () => Promise<string | null>;
   uiMode?: UiMode;
 }
 
@@ -477,6 +484,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   chromeDownloadFilename = null,
   onFinishNow,
   onBackToHome,
+  onRefreshPreviewUrl,
   uiMode = 'new'
 }) => {
   const isNew = uiMode === 'new';
@@ -486,11 +494,18 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   const [photoIndex, setPhotoIndex] = useState<number>(0);
   const [videoError, setVideoError] = useState<boolean>(false);
   const [isVideoBuffering, setIsVideoBuffering] = useState<boolean>(true);
+  const [videoStreamMode, setVideoStreamMode] = useState<'direct' | 'refreshed' | 'proxy'>('direct');
+  const [refreshedDirectUrl, setRefreshedDirectUrl] = useState<string>('');
   const [videoRetryCount, setVideoRetryCount] = useState<number>(0);
   const [isPreviewPlaying, setIsPreviewPlaying] = useState<boolean>(false);
   const [videoDimensions, setVideoDimensions] = useState<{ w: number; h: number } | null>(null);
   const [thumbHintDimensions, setThumbHintDimensions] = useState<{ w: number; h: number } | null>(null);
   const [photoDimensions, setPhotoDimensions] = useState<Record<number, { w: number; h: number }>>({});
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const savedPlaybackTimeRef = useRef<number>(0);
+  const wasPlayingRef = useRef<boolean>(false);
+  const isRefreshingUrlRef = useRef<boolean>(false);
+  const stallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Active TeraBox file being previewed (defaults to first selected or first file)
   const teraboxFiles: TeraboxFile[] = media?.files && media.files.length > 0
@@ -568,12 +583,224 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
     return href;
   };
 
-  const activeVideoUrl = (() => {
+  const directVideoUrl = (() => {
+    if (isTerabox && activeTeraboxFile) {
+      return isDirectCdnVideoUrl(activeTeraboxFile.url) && !isSignedUrlExpired(activeTeraboxFile.url)
+        ? activeTeraboxFile.url.trim()
+        : '';
+    }
+    return pickBestDirectPreviewUrl(media, format, prepared?.resolvedUrl);
+  })();
+
+  const proxyFallbackVideoUrl = (() => {
     if (isTerabox && activeTeraboxFile) {
       return buildInlineProxyUrl(activeTeraboxFile.url, activeTeraboxFile.filename);
     }
     return prepared?.previewProxyUrl || '';
   })();
+
+  // Always prefer Direct CDN Streaming first; only use Vercel proxy as last-resort fallback
+  const activeVideoUrl = (() => {
+    if (videoStreamMode === 'direct' && directVideoUrl) {
+      return directVideoUrl;
+    }
+    if (videoStreamMode === 'refreshed' && refreshedDirectUrl) {
+      return refreshedDirectUrl;
+    }
+    return proxyFallbackVideoUrl;
+  })();
+
+  const lastStreamKeyRef = useRef<string>('');
+
+  // Reset stream state cleanly whenever the selected media or TeraBox file changes
+  useEffect(() => {
+    const streamKey = `${media?.id || ''}|${activeTeraboxPreviewId || ''}`;
+    if (lastStreamKeyRef.current === streamKey) {
+      // Same media updated via silent URL refresh — keep playback position & refreshed stream intact
+      return;
+    }
+    lastStreamKeyRef.current = streamKey;
+    savedPlaybackTimeRef.current = 0;
+    wasPlayingRef.current = false;
+    isRefreshingUrlRef.current = false;
+    setRefreshedDirectUrl('');
+    setVideoError(false);
+    setVideoRetryCount(0);
+    setIsVideoBuffering(true);
+    if (directVideoUrl) {
+      setVideoStreamMode('direct');
+    } else if (
+      !isTerabox &&
+      prepared?.resolvedUrl &&
+      isSignedUrlExpired(prepared.resolvedUrl) &&
+      onRefreshPreviewUrl
+    ) {
+      setVideoStreamMode('refreshed');
+      isRefreshingUrlRef.current = true;
+      void onRefreshPreviewUrl()
+        .then((fresh) => {
+          if (fresh && isDirectCdnVideoUrl(fresh) && !isSignedUrlExpired(fresh)) {
+            setRefreshedDirectUrl(fresh.trim());
+          } else {
+            setVideoStreamMode('proxy');
+          }
+        })
+        .catch(() => setVideoStreamMode('proxy'))
+        .finally(() => {
+          isRefreshingUrlRef.current = false;
+        });
+    } else {
+      setVideoStreamMode('proxy');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [media?.id, prepared?.resolvedUrl, activeTeraboxPreviewId]);
+
+  // Preconnect to direct CDN origin to reduce TLS handshake & startup latency
+  useEffect(() => {
+    if (effectiveMediaType !== 'video') return;
+    const candidate = videoStreamMode === 'refreshed' ? refreshedDirectUrl : directVideoUrl;
+    const origin = getOriginForPreconnect(candidate);
+    if (!origin || typeof document === 'undefined') return;
+    const selector = `link[rel="preconnect"][data-dz-cdn="${origin}"]`;
+    if (document.head.querySelector(selector)) return;
+    const link = document.createElement('link');
+    link.rel = 'preconnect';
+    link.href = origin;
+    link.dataset.dzCdn = origin;
+    document.head.appendChild(link);
+    return () => {
+      link.remove();
+    };
+  }, [effectiveMediaType, directVideoUrl, refreshedDirectUrl, videoStreamMode]);
+
+  const clearStallTimer = () => {
+    if (stallTimerRef.current) {
+      clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => clearStallTimer();
+  }, []);
+
+  const advanceVideoStreamFallback = (reason: 'error' | 'timeout' = 'error') => {
+    clearStallTimer();
+    const el = videoElRef.current;
+    if (el) {
+      if (el.currentTime > 0 && !isNaN(el.currentTime)) {
+        savedPlaybackTimeRef.current = el.currentTime;
+      }
+      if (!el.paused) {
+        wasPlayingRef.current = true;
+      }
+    }
+
+    // Tier 1 (direct) failed/stalled -> try refreshing signed CDN URL once (metadata JSON only, no video proxy)
+    if (videoStreamMode === 'direct' && !isTerabox && onRefreshPreviewUrl && !isRefreshingUrlRef.current) {
+      isRefreshingUrlRef.current = true;
+      setIsVideoBuffering(true);
+      void onRefreshPreviewUrl()
+        .then((fresh) => {
+          if (
+            fresh &&
+            isDirectCdnVideoUrl(fresh) &&
+            !isSignedUrlExpired(fresh) &&
+            fresh.trim() !== directVideoUrl
+          ) {
+            setRefreshedDirectUrl(fresh.trim());
+            setVideoStreamMode('refreshed');
+            setVideoRetryCount(0);
+          } else if (proxyFallbackVideoUrl) {
+            setVideoStreamMode('proxy');
+            setVideoRetryCount(0);
+          } else {
+            setIsVideoBuffering(false);
+            setVideoError(true);
+          }
+        })
+        .catch(() => {
+          if (proxyFallbackVideoUrl) {
+            setVideoStreamMode('proxy');
+            setVideoRetryCount(0);
+          } else {
+            setIsVideoBuffering(false);
+            setVideoError(true);
+          }
+        })
+        .finally(() => {
+          isRefreshingUrlRef.current = false;
+        });
+      return;
+    }
+
+    // Tier 1/2 failed -> fall back to server proxy inline stream if available
+    if (videoStreamMode !== 'proxy' && proxyFallbackVideoUrl) {
+      if (reason === 'timeout' || videoStreamMode === 'refreshed' || !onRefreshPreviewUrl || isTerabox) {
+        setIsVideoBuffering(true);
+        setVideoStreamMode('proxy');
+        setVideoRetryCount(0);
+        return;
+      }
+    }
+
+    // Final tier (proxy): retry once with cache-busting before displaying error fallback
+    if (videoRetryCount < 1 && activeVideoUrl) {
+      setIsVideoBuffering(true);
+      setVideoRetryCount((c) => c + 1);
+      return;
+    }
+
+    setIsVideoBuffering(false);
+    setVideoError(true);
+  };
+
+  const handleVideoLoadStart = () => {
+    setIsVideoBuffering(true);
+    clearStallTimer();
+    // Guard against silent CORS/hotlink/firewall hangs when trying Direct CDN URLs
+    if (videoStreamMode === 'direct' || videoStreamMode === 'refreshed') {
+      stallTimerRef.current = setTimeout(() => {
+        const el = videoElRef.current;
+        if (el && el.readyState < 2 && !videoError) {
+          advanceVideoStreamFallback('timeout');
+        }
+      }, 9500);
+    }
+  };
+
+  const handleVideoMetadataLoaded = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    const v = e.currentTarget;
+    if (v.videoWidth > 0 && v.videoHeight > 0) {
+      setVideoDimensions({ w: v.videoWidth, h: v.videoHeight });
+    }
+    if (savedPlaybackTimeRef.current > 0.5 && v.duration && savedPlaybackTimeRef.current < v.duration - 0.5) {
+      try {
+        v.currentTime = savedPlaybackTimeRef.current;
+      } catch {}
+    }
+    if (wasPlayingRef.current) {
+      wasPlayingRef.current = false;
+      v.play().catch(() => {});
+    }
+  };
+
+  const handleVideoReady = () => {
+    clearStallTimer();
+    setIsVideoBuffering(false);
+  };
+
+  const handleManualVideoRetry = () => {
+    clearStallTimer();
+    setVideoError(false);
+    setIsVideoBuffering(true);
+    setVideoRetryCount(0);
+    if (directVideoUrl) {
+      setVideoStreamMode('direct');
+    } else {
+      setVideoStreamMode('proxy');
+    }
+  };
 
   const activeAudioUrl = (() => {
     if (isTerabox && activeTeraboxFile && activeTeraboxFile.mediaType === 'audio') {
@@ -1235,9 +1462,10 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                   {activeVideoUrl && !videoError ? (
                     <>
                       <video
-                        key={`${activeVideoUrl}_${videoRetryCount}`}
+                        ref={videoElRef}
+                        key={`${videoStreamMode}_${activeVideoUrl}_${videoRetryCount}`}
                         src={
-                          videoRetryCount > 0
+                          videoStreamMode === 'proxy' && videoRetryCount > 0
                             ? `${activeVideoUrl}${activeVideoUrl.includes('?') ? '&' : '?'}cb=${videoRetryCount}`
                             : activeVideoUrl
                         }
@@ -1245,27 +1473,18 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                         controls
                         playsInline
                         preload="auto"
-                        onLoadStart={() => setIsVideoBuffering(true)}
+                        onLoadStart={handleVideoLoadStart}
                         onWaiting={() => setIsVideoBuffering(true)}
-                        onLoadedMetadata={(e) => {
-                          const v = e.currentTarget;
-                          if (v.videoWidth > 0 && v.videoHeight > 0) {
-                            setVideoDimensions({ w: v.videoWidth, h: v.videoHeight });
-                          }
+                        onLoadedMetadata={handleVideoMetadataLoaded}
+                        onLoadedData={handleVideoReady}
+                        onCanPlay={handleVideoReady}
+                        onPlaying={handleVideoReady}
+                        onSeeked={handleVideoReady}
+                        onTimeUpdate={(e) => {
+                          const t = e.currentTarget.currentTime;
+                          if (t > 0 && !isNaN(t)) savedPlaybackTimeRef.current = t;
                         }}
-                        onLoadedData={() => setIsVideoBuffering(false)}
-                        onCanPlay={() => setIsVideoBuffering(false)}
-                        onPlaying={() => setIsVideoBuffering(false)}
-                        onSeeked={() => setIsVideoBuffering(false)}
-                        onError={() => {
-                          if (videoRetryCount < 1) {
-                            setIsVideoBuffering(true);
-                            setVideoRetryCount((c) => c + 1);
-                          } else {
-                            setIsVideoBuffering(false);
-                            setVideoError(true);
-                          }
-                        }}
+                        onError={() => advanceVideoStreamFallback('error')}
                         className="w-full h-full object-contain bg-black"
                       />
                       {isVideoBuffering && (
@@ -1286,13 +1505,20 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                         />
                       )}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-black/25" />
-                      <div className="relative z-10 flex flex-col items-center gap-2 p-5 text-center max-w-xs">
+                      <div className="relative z-10 flex flex-col items-center gap-2.5 p-5 text-center max-w-xs">
                         <div className="w-11 h-11 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center">
                           <Film className="w-5 h-5 text-blue-300" />
                         </div>
                         <p className="text-xs sm:text-sm font-medium text-white leading-relaxed">
                           Pratinjau streaming tidak tersedia, media siap langsung diunduh
                         </p>
+                        <button
+                          type="button"
+                          onClick={handleManualVideoRetry}
+                          className="min-h-[36px] px-3.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold cursor-pointer transition-colors"
+                        >
+                          Coba Putar Lagi
+                        </button>
                       </div>
                     </div>
                   )}
@@ -1766,9 +1992,10 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
               {activeVideoUrl && !videoError ? (
                 <>
                   <video
-                    key={`${activeVideoUrl}_${videoRetryCount}`}
+                    ref={videoElRef}
+                    key={`${videoStreamMode}_${activeVideoUrl}_${videoRetryCount}`}
                     src={
-                      videoRetryCount > 0
+                      videoStreamMode === 'proxy' && videoRetryCount > 0
                         ? `${activeVideoUrl}${activeVideoUrl.includes('?') ? '&' : '?'}cb=${videoRetryCount}`
                         : activeVideoUrl
                     }
@@ -1776,27 +2003,18 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                     controls
                     playsInline
                     preload="auto"
-                    onLoadStart={() => setIsVideoBuffering(true)}
+                    onLoadStart={handleVideoLoadStart}
                     onWaiting={() => setIsVideoBuffering(true)}
-                    onLoadedMetadata={(e) => {
-                      const v = e.currentTarget;
-                      if (v.videoWidth > 0 && v.videoHeight > 0) {
-                        setVideoDimensions({ w: v.videoWidth, h: v.videoHeight });
-                      }
+                    onLoadedMetadata={handleVideoMetadataLoaded}
+                    onLoadedData={handleVideoReady}
+                    onCanPlay={handleVideoReady}
+                    onPlaying={handleVideoReady}
+                    onSeeked={handleVideoReady}
+                    onTimeUpdate={(e) => {
+                      const t = e.currentTarget.currentTime;
+                      if (t > 0 && !isNaN(t)) savedPlaybackTimeRef.current = t;
                     }}
-                    onLoadedData={() => setIsVideoBuffering(false)}
-                    onCanPlay={() => setIsVideoBuffering(false)}
-                    onPlaying={() => setIsVideoBuffering(false)}
-                    onSeeked={() => setIsVideoBuffering(false)}
-                    onError={() => {
-                      if (videoRetryCount < 1) {
-                        setIsVideoBuffering(true);
-                        setVideoRetryCount((c) => c + 1);
-                      } else {
-                        setIsVideoBuffering(false);
-                        setVideoError(true);
-                      }
-                    }}
+                    onError={() => advanceVideoStreamFallback('error')}
                     className="w-full h-full object-contain bg-black"
                   />
                   {isVideoBuffering && (
@@ -1826,6 +2044,13 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                     <p className="text-xs sm:text-sm font-semibold text-white leading-relaxed">
                       Pratinjau streaming tidak tersedia, media siap langsung diunduh
                     </p>
+                    <button
+                      type="button"
+                      onClick={handleManualVideoRetry}
+                      className="min-h-[36px] px-3.5 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold cursor-pointer transition-colors"
+                    >
+                      Coba Putar Lagi
+                    </button>
                   </div>
                 </div>
               )}
