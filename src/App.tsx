@@ -4063,17 +4063,6 @@ export default function App() {
                 onDownloadSingleSpotifyTrack={handleDownloadSingleSpotifyTrack}
                 onDownloadAllSpotifyZip={handleDownloadAllSpotifyZip}
                 onDownloadSinglePhoto={handleDownloadSingleSlidePhoto}
-                songLoading={berandaSongLoading}
-                onDetectSong={() => {
-                  if (!preparedDownload) return;
-                  void runUnifiedSongDetection({
-                    media: preparedDownload.media,
-                    streamUrl: preparedDownload.resolvedUrl,
-                    audioUrl: preparedDownload.format.dashAudioUrl,
-                    forceAudioScan: true,
-                    forInstant: false
-                  });
-                }}
                 onClickDownload={handleExecuteActualDownload}
                 onSelectNewUiFormat={handleNewUiSelectDownloadFormat}
                 onDownloadAllPhotosZip={handleExecuteActualDownload}
@@ -4243,19 +4232,6 @@ export default function App() {
           instantCompletedLabel={instantCompletedLabel}
           instantError={instantError}
           instantFileStats={instantFileStats}
-          instantSongInfo={instantSongInfo}
-          instantSongLoading={instantSongLoading}
-          onRetrySongDetect={() => {
-            const snap = instantActiveStreamRef.current;
-            if (!snap) return;
-            void runUnifiedSongDetection({
-              media: snap.media,
-              streamUrl: snap.streamUrl,
-              audioUrl: snap.audioUrl,
-              forceAudioScan: true,
-              forInstant: true
-            });
-          }}
           onBackToFormatSelect={handleBackToFormatSelect}
           onCompleteFinish={finishInstantDownloadReset}
           uiMode={uiMode}

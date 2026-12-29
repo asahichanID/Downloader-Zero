@@ -344,6 +344,7 @@ export async function scrapeTwitterServer2(rawUrl: string): Promise<MediaMetadat
           author = synJson.user?.name && handle ? `${synJson.user.name} (${handle})` : (synJson.user?.name || handle);
           if (synJson.user?.screen_name) authorUrl = `https://x.com/${synJson.user.screen_name}`;
         }
+        if (views === undefined && synJson?.views !== undefined) views = synJson.views;
         if (likes === undefined && synJson?.favorite_count !== undefined) likes = synJson.favorite_count;
         if (comments === undefined && synJson?.conversation_count !== undefined) comments = synJson.conversation_count;
 
@@ -413,6 +414,7 @@ export async function scrapeTwitterServer2(rawUrl: string): Promise<MediaMetadat
           author = vxJson?.user_name && handle ? `${vxJson.user_name} (${handle})` : (vxJson.user_name || handle);
           if (vxJson?.user_screen_name) authorUrl = `https://x.com/${vxJson.user_screen_name}`;
         }
+        if (views === undefined && vxJson?.views !== undefined) views = vxJson.views;
         if (likes === undefined && vxJson?.likes !== undefined) likes = vxJson.likes;
         if (comments === undefined && vxJson?.replies !== undefined) comments = vxJson.replies;
 

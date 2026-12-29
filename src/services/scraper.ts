@@ -117,8 +117,21 @@ export function formatBytes(bytes?: number): string {
 export function formatCount(val?: number | string | null): string {
   if (val === undefined || val === null || val === '') return '—';
   if (typeof val === 'string') {
-    const trimmed = val.trim();
+    let trimmed = val
+      .trim()
+      .replace(/\s*(?:views?|likes?|comments?|reactions?|plays?|replies?|tayangan|suka|komentar|ditonton|x\s*ditonton)\s*$/i, '')
+      .trim();
     if (!trimmed) return '—';
+    const compactMatch = trimmed.match(/^(\d+(?:[.,]\d+)?)\s*([KMB])$/i);
+    if (compactMatch) {
+      const unit = compactMatch[2].toUpperCase();
+      const rawNum = compactMatch[1].replace(',', '.');
+      const parsed = Number(rawNum);
+      if (!isNaN(parsed) && parsed >= 0) {
+        return `${parsed.toFixed(1).replace(/\.0$/, '')}${unit}`;
+      }
+      return `${compactMatch[1]}${unit}`;
+    }
     const numericOnly = Number(trimmed.replace(/[,.\s]/g, ''));
     if (!isNaN(numericOnly) && /^\d[\d,.\s]*$/.test(trimmed)) {
       val = numericOnly;
@@ -1723,6 +1736,10 @@ async function scrapeNeoxr(targetUrl: string, platform: PlatformType, apiKey?: s
   else if (platform === 'facebook') {
     title = data.title || 'Facebook Video';
     thumbnail = data.thumbnail || data.cover || '';
+    const fbFirst = Array.isArray(data) ? data[0] : data;
+    views = fbFirst?.views ?? fbFirst?.view_count ?? fbFirst?.video_view_count ?? json.views;
+    likes = fbFirst?.likes ?? fbFirst?.like_count ?? fbFirst?.reactions ?? json.likes;
+    comments = fbFirst?.comments ?? fbFirst?.comment_count ?? json.comments;
 
     if (Array.isArray(data)) {
       data.forEach((item: any, idx: number) => {
@@ -1789,6 +1806,10 @@ async function scrapeNeoxr(targetUrl: string, platform: PlatformType, apiKey?: s
   else if (platform === 'instagram') {
     title = data.title || data.caption || 'Instagram Reel / Post';
     thumbnail = data.thumbnail || data.cover || '';
+    const igFirst = Array.isArray(data) ? data[0] : data;
+    views = igFirst?.play_count ?? igFirst?.video_view_count ?? igFirst?.view_count ?? igFirst?.views ?? json.views;
+    likes = igFirst?.like_count ?? igFirst?.likes ?? json.likes;
+    comments = igFirst?.comment_count ?? igFirst?.comments ?? json.comments;
 
     const items = Array.isArray(data) ? data : [data];
     items.forEach((item: any, idx: number) => {
@@ -1862,6 +1883,9 @@ async function scrapeNeoxr(targetUrl: string, platform: PlatformType, apiKey?: s
     title = data.title || 'Pinterest Media';
     author = data.author || data.creator || 'Pinterest Creator';
     thumbnail = data.thumbnail || data.cover || '';
+    views = data.views ?? data.view_count ?? json.views;
+    likes = data.likes ?? data.like_count ?? data.reaction_counts?.['1'] ?? data.repin_count ?? json.likes;
+    comments = data.comments ?? data.comment_count ?? json.comments;
 
     const vidUrl = data.url || data.video || data.video_url || data.download || data.link;
     const isVid = vidUrl && (/\.mp4/i.test(vidUrl) || data.type === 'video');

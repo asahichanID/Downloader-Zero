@@ -902,18 +902,31 @@ export async function fetchYouTubePageEnrichment(canonicalUrl: string, videoId: 
         }
         const vMatch =
           html.match(/"viewCount":"(\d+)"/) ||
-          html.match(/"viewCount":\{"simpleText":"([\d,.\sKMB]+)/i);
+          html.match(/"viewCount":(\d+)/) ||
+          html.match(/"videoViewCountRenderer":\{[^}]*?"simpleText":"([\d,.\sKMB]+)/i) ||
+          html.match(/"viewCount":\{"simpleText":"([\d,.\sKMB]+)/i) ||
+          html.match(/"shortViewCount":\{"simpleText":"([\d,.\sKMB]+)/i) ||
+          html.match(/"viewCountText":\{"simpleText":"([\d,.\sKMB]+)/i);
         if (vMatch?.[1]) result.views = vMatch[1].trim();
 
         const lMatch =
-          html.match(/"accessibilityText":"like this video along with ([\d,\.]+) other people"/i) ||
-          html.match(/"factoidRenderer":\{"value":\{"simpleText":"([^"]+)"\},"label":\{"simpleText":"Likes"\}/i) ||
-          html.match(/"likeCount":(\d+)/);
+          html.match(/"accessibilityText":"like this video along with ([\d,.\s]+) other people"/i) ||
+          html.match(/"likeCount":"(\d+)"/) ||
+          html.match(/"likeCount":(\d+)/) ||
+          html.match(/"factoidRenderer":\{"value":\{"simpleText":"([^"]+)"\},"label":\{"simpleText":"(?:Likes|Suka)"\}/i) ||
+          html.match(/"likeButtonViewModel":\{[^}]*?"toggleButtonViewModel":\{.*?"title":"([\d,.\sKMB]+)"/s) ||
+          html.match(/"segmentedLikeDislikeButtonViewModel":\{.*?"accessibilityText":"like this video along with ([\d,.\s]+) other people"/is) ||
+          html.match(/"likeCountText":\{"simpleText":"([\d,.\sKMB]+)/i);
         if (lMatch?.[1]) result.likes = lMatch[1].trim();
 
         const cMatch =
           html.match(/"commentCount":\{"simpleText":"([^"]+)"\}/) ||
-          html.match(/"commentsEntryPointHeaderRenderer":\{.*?"commentCount":\{"simpleText":"([^"]+)"\}/);
+          html.match(/"commentCount":\{"runs":\[\{"text":"([^"]+)"\}/) ||
+          html.match(/"commentsEntryPointHeaderRenderer":\{.*?"commentCount":\{"simpleText":"([^"]+)"\}/s) ||
+          html.match(/"commentsEntryPointHeaderRenderer":\{.*?"commentCount":\{"runs":\[\{"text":"([^"]+)"\}/s) ||
+          html.match(/"engagementPanelTitleHeaderRenderer":\{"title":\{"runs":\[\{"text":"(?:Comments|Komentar)"\}\]\},"contextualInfo":\{"runs":\[\{"text":"([^"]+)"\}/i) ||
+          html.match(/"commentCount":"(\d+)"/) ||
+          html.match(/"commentCount":(\d+)/);
         if (cMatch?.[1]) result.comments = cMatch[1].trim();
 
         // Extract official YouTube Music attribute card ("Music in this video") if embedded in watch HTML

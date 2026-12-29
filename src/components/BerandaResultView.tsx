@@ -23,7 +23,6 @@ import {
   Clock,
   AlertCircle,
   Disc3,
-  RefreshCw,
   Folder
 } from 'lucide-react';
 import type { MediaMetadata, MediaFormat, TeraboxFile, AudioTrack, ServerMode, UiMode } from '../types/index.ts';
@@ -62,8 +61,6 @@ interface BerandaResultViewProps {
   onDownloadSingleSpotifyTrack?: (track: AudioTrack) => void;
   onDownloadAllSpotifyZip?: () => void;
   onDownloadSinglePhoto?: (photoUrl: string, slideIndex: number) => void;
-  songLoading?: boolean;
-  onDetectSong?: () => void;
   onClickDownload: () => void;
   onSelectNewUiFormat?: (format: MediaFormat) => void;
   onDownloadAllPhotosZip?: () => void;
@@ -473,8 +470,6 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   onDownloadSingleSpotifyTrack,
   onDownloadAllSpotifyZip,
   onDownloadSinglePhoto,
-  songLoading = false,
-  onDetectSong,
   onClickDownload,
   onSelectNewUiFormat,
   onDownloadAllPhotosZip,
@@ -646,8 +641,62 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
       ? activeTeraboxFile.durationFormatted
       : media?.durationFormatted;
 
+  const isGeneralNewLayout = isNew && !isSpotify && !isTerabox;
+
   // ==================== STAGE 1: PREPARING ====================
   if (stage === 'preparing') {
+    if (isGeneralNewLayout) {
+      return (
+        <div className="w-full py-4 sm:py-8 dz-animate-enter">
+          <div className="max-w-md mx-auto rounded-xl bg-white dark:bg-[#151e2e] border border-slate-200 dark:border-slate-800 p-5 sm:p-7 space-y-5 text-center">
+            {displayThumbnail ? (
+              <div className="relative w-28 h-20 mx-auto rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900">
+                <img
+                  src={displayThumbnail}
+                  alt={displayTitle || 'Media'}
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover opacity-80"
+                />
+                <div className="absolute inset-0 bg-slate-950/45 flex items-center justify-center">
+                  <Loader2 className="w-6 h-6 animate-spin text-blue-400" />
+                </div>
+              </div>
+            ) : (
+              <div className="w-12 h-12 mx-auto rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900/60 flex items-center justify-center">
+                <Loader2 className="w-6 h-6 animate-spin text-blue-600 dark:text-blue-400" />
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <p className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                {platformLabel} · {format?.resolution || format?.quality || 'Memproses'}
+              </p>
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug">
+                {displayTitle || 'Menyiapkan pratinjau media...'}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {statusText || 'Menghubungkan ke server media untuk menyiapkan pratinjau...'}
+              </p>
+            </div>
+
+            <div className="w-full space-y-1.5 pt-1">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
+                <span>Progres persiapan</span>
+                <span className="font-mono tabular-nums font-semibold text-blue-600 dark:text-blue-400">{progress}%</span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full transition-[width] duration-200 rounded-full bg-blue-600 dark:bg-blue-500"
+                  style={{ width: `${Math.max(8, progress)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="w-full py-6 sm:py-10 space-y-6 dz-animate-enter">
         <div className="flex flex-col items-center text-center space-y-5 max-w-md mx-auto">
@@ -707,6 +756,61 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
 
   // ==================== STAGE 3: DOWNLOADING ====================
   if (stage === 'downloading') {
+    if (isGeneralNewLayout) {
+      return (
+        <div className="w-full py-4 sm:py-8 dz-animate-enter">
+          <div className="max-w-md mx-auto rounded-xl bg-white dark:bg-[#151e2e] border border-slate-200 dark:border-slate-800 p-5 sm:p-7 space-y-5 text-center">
+            {displayThumbnail ? (
+              <div className="relative w-28 h-20 mx-auto rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900">
+                <img
+                  src={displayThumbnail}
+                  alt={displayTitle || 'Media'}
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover opacity-80"
+                />
+                <div className="absolute inset-0 bg-slate-950/45 flex items-center justify-center">
+                  <Loader2 className="w-6 h-6 animate-spin text-blue-400" />
+                </div>
+              </div>
+            ) : (
+              <div className="w-12 h-12 mx-auto rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900/60 flex items-center justify-center">
+                <Loader2 className="w-6 h-6 animate-spin text-blue-600 dark:text-blue-400" />
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <p className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                Sedang mengunduh · {platformLabel}
+              </p>
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug">
+                {displayTitle || 'Media'}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {statusText || 'Mengunduh berkas ke penyimpanan perangkat...'}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-0.5">
+                Aman ditinggal ke aplikasi lain saat proses berjalan
+              </p>
+            </div>
+
+            <div className="w-full space-y-1.5 pt-1">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
+                <span>Mengunduh berkas</span>
+                <span className="font-mono tabular-nums font-semibold text-blue-600 dark:text-blue-400">{progress}%</span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full transition-[width] duration-150 rounded-full bg-blue-600 dark:bg-blue-500"
+                  style={{ width: `${Math.max(5, progress)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="w-full py-6 sm:py-10 space-y-6 dz-animate-enter">
         <div className="flex flex-col items-center text-center space-y-5 max-w-md mx-auto">
@@ -773,6 +877,42 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
 
   // ==================== STAGE 4: COMPLETED (CHECKMARK + 3s AUTO RETURN) ====================
   if (stage === 'completed') {
+    if (isGeneralNewLayout) {
+      return (
+        <div className="w-full py-4 sm:py-8 dz-animate-scale">
+          <div className="max-w-md mx-auto rounded-xl bg-white dark:bg-[#151e2e] border border-slate-200 dark:border-slate-800 p-6 sm:p-8 flex flex-col items-center text-center space-y-4">
+            <div className="w-14 h-14 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 flex items-center justify-center">
+              <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400" />
+            </div>
+
+            <div className="space-y-1">
+              <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+                {completedLabel || (effectiveMediaType === 'audio' ? 'Audio Terunduh!' : effectiveMediaType === 'photos' ? 'Foto Terunduh!' : 'Video Terunduh!')}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 line-clamp-2">
+                {displayTitle || 'Berkas berhasil disimpan ke perangkat Anda.'}
+              </p>
+            </div>
+
+            {onFinishNow && (
+              <button
+                type="button"
+                onClick={onFinishNow}
+                className="min-h-[44px] w-full sm:w-auto px-6 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                Unduh Media Lain
+              </button>
+            )}
+
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+              <Clock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>Kembali ke Beranda dalam {completedCountdown} detik...</span>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="w-full py-8 sm:py-12 dz-animate-scale">
         <div className="flex flex-col items-center text-center space-y-4 max-w-md mx-auto">
@@ -824,6 +964,721 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
     : effectiveMediaType === 'photos'
       ? 'Ultra HD'
       : `${format.resolution || format.quality}`;
+
+  // ==================== STAGE 2A: GENERAL PLATFORM PREVIEW (YOUTUBE, TIKTOK, IG, FB, X, PINTEREST, ETC.) ====================
+  if (isGeneralNewLayout) {
+    const buildGeneralPickerOptions = () => {
+      const normalizeResKey = (raw: string): string => {
+        const s = raw.toLowerCase().trim();
+        if (s === 'original') return 'original';
+        if (s === '4k' || s.includes('2160')) return '2160p';
+        if (s === '2k' || s.includes('1440')) return '1440p';
+        const m = s.match(/(\d{3,4})p?/);
+        return m ? `${m[1]}p` : s;
+      };
+
+      const resOrderWeight = (key: string): number => {
+        if (key === 'original') return 10000;
+        if (key === '2160p') return 2160;
+        if (key === '1440p') return 1440;
+        const n = parseInt(key.replace(/[^0-9]/g, ''), 10);
+        return Number.isFinite(n) ? n : 0;
+      };
+
+      const formatDisplayLabel = (key: string, fallbackLabel?: string): string => {
+        if (key === 'original') return 'Original';
+        if (key === '2160p') return '2160p (4K)';
+        if (key === '1440p') return '1440p';
+        if (key === '1080p') return '1080p';
+        if (key === '720p') return '720p';
+        if (key === '540p') return '540p';
+        if (key === '480p') return '480p';
+        if (key === '360p') return '360p';
+        if (key === '240p') return '240p';
+        if (key === '144p') return '144p';
+        return fallbackLabel || key;
+      };
+
+      type PickerOption = {
+        key: string;
+        label: string;
+        subtitle: string;
+        kind: 'video' | 'audio' | 'photos';
+        format: MediaFormat;
+      };
+
+      const options: PickerOption[] = [];
+
+      if (effectiveMediaType === 'photos') {
+        const photoFmt = media.formats.find((f) => f.type === 'photos') || format;
+        const isPng = /\.(png)(?:[?#]|$)/i.test(activePhotos[0] || photoFmt.url || '');
+        options.push({
+          key: 'photo-uhd',
+          label: 'Ultra HD',
+          subtitle: `Foto Resolusi Asli · ${isPng ? 'PNG' : 'JPG'}`,
+          kind: 'photos',
+          format: {
+            ...photoFmt,
+            resolution: 'Ultra HD',
+            quality: 'Foto Ultra HD',
+            type: 'photos',
+            extension: isPng ? 'png' : 'jpg'
+          }
+        });
+      } else {
+        const videoFormats = media.formats.filter((f) => f.type === 'video');
+        const audioFormats = media.formats.filter((f) => f.type === 'audio');
+        const seenRes = new Set<string>();
+
+        if (videoFormats.length > 0) {
+          const nativeEntries: Array<{ key: string; weight: number; fmt: MediaFormat }> = [];
+
+          for (const vf of videoFormats) {
+            const key = normalizeResKey(vf.resolution || '');
+            if (!key || key === 'original' || /^\s*hd\s*$/i.test(key)) continue;
+            const weight = resOrderWeight(key);
+            if (weight > 0 && !seenRes.has(key)) {
+              seenRes.add(key);
+              nativeEntries.push({ key, weight, fmt: vf });
+            }
+          }
+
+          nativeEntries.sort((a, b) => b.weight - a.weight);
+
+          const topMp4Vid =
+            videoFormats.find((vf) => (vf.extension || 'mp4').toLowerCase() === 'mp4') ||
+            videoFormats[0];
+          const topOrigUrl = prepared?.resolvedUrl || topMp4Vid.url || '';
+          const origDimLabel =
+            videoDimensions && videoDimensions.w > 0 && videoDimensions.h > 0
+              ? `${videoDimensions.w}×${videoDimensions.h}`
+              : (topMp4Vid.resolution && !/^original$/i.test(topMp4Vid.resolution) ? topMp4Vid.resolution : 'MP4');
+
+          options.push({
+            key: 'original',
+            label: 'Original',
+            subtitle: `Kualitas Asli (${origDimLabel})${format?.filesize ? ` · ${format.filesize}` : ''}`,
+            kind: 'video',
+            format: {
+              ...topMp4Vid,
+              id: media.platform === 'tiktok' ? 'tt-original' : `${topMp4Vid.id || 'video'}-original`,
+              resolution: 'Original',
+              quality: `Original (${origDimLabel})`,
+              type: 'video',
+              extension: 'mp4',
+              url: topOrigUrl,
+              dashAudioUrl: format?.dashAudioUrl || topMp4Vid.dashAudioUrl,
+              isDirect: Boolean(topOrigUrl && topOrigUrl.startsWith('http')),
+              needsResolution: !Boolean(topOrigUrl && topOrigUrl.startsWith('http'))
+            }
+          });
+
+          const getTierSubtitle = (key: string, fmtItem: MediaFormat): string => {
+            const extLabel = (fmtItem.extension || 'mp4').toUpperCase();
+            const tag =
+              key === '2160p'
+                ? 'Ultra HD 4K'
+                : key === '1440p'
+                  ? '2K Quad HD'
+                  : key === '1080p'
+                    ? 'Full HD'
+                    : key === '720p'
+                      ? 'HD'
+                      : key === '540p'
+                        ? 'qHD'
+                        : key === '480p'
+                          ? 'SD'
+                          : resOrderWeight(key) <= 360
+                            ? 'Hemat Kuota'
+                            : '';
+            const parts = [`Video ${extLabel}${tag ? ` · ${tag}` : ''}`, fmtItem.filesize].filter(Boolean);
+            return parts.join(' · ');
+          };
+
+          for (const entry of nativeEntries) {
+            const { key, fmt } = entry;
+            const normalizedTargetRes = key === '2160p' ? '4K' : key === '1440p' ? '2K' : key;
+            options.push({
+              key,
+              label: formatDisplayLabel(key, fmt.resolution),
+              subtitle: getTierSubtitle(key, fmt),
+              kind: 'video',
+              format: {
+                ...fmt,
+                resolution: normalizedTargetRes,
+                type: 'video',
+                extension: fmt.extension || 'mp4'
+              }
+            });
+          }
+        }
+
+        const bestAudio =
+          audioFormats.find((a) => (a.resolution || a.quality || '').includes('320')) ||
+          audioFormats[0];
+        const estAudioMb =
+          media.duration && media.duration > 0
+            ? `~ ${Math.max(0.2, +((media.duration * 320) / 8 / 1024).toFixed(1))} MB`
+            : bestAudio?.filesize;
+        options.push({
+          key: 'mp3',
+          label: 'MP3',
+          subtitle: `Audio MP3 · 320 kbps${estAudioMb ? ` · ${estAudioMb}` : ''}`,
+          kind: 'audio',
+          format: bestAudio
+            ? {
+                ...bestAudio,
+                id: bestAudio.id || 'audio-320',
+                quality: '320 kbps (Audio MP3)',
+                resolution: '320 kbps',
+                type: 'audio',
+                extension: 'mp3',
+                filesize: estAudioMb || bestAudio.filesize
+              }
+            : {
+                id: media.platform === 'tiktok' ? 'tt-audio' : 'audio-320',
+                quality: '320 kbps (Audio MP3)',
+                resolution: '320 kbps',
+                type: 'audio',
+                extension: 'mp3',
+                url: media.platform === 'youtube' || media.platform === 'tiktok' ? '' : (prepared?.resolvedUrl || ''),
+                isDirect: !(media.platform === 'youtube' || media.platform === 'tiktok'),
+                needsResolution: media.platform === 'youtube' || media.platform === 'tiktok',
+                filesize: estAudioMb
+              }
+        });
+      }
+
+      return options;
+    };
+
+    const defaultVideoDims =
+      media.platform === 'youtube'
+        ? (/shorts\//i.test(media.url || '') ? { w: 9, h: 16 } : { w: 16, h: 9 })
+        : media.platform === 'tiktok'
+          ? { w: 9, h: 16 }
+          : { w: 16, h: 9 };
+    const activeVideoDims = videoDimensions || thumbHintDimensions || defaultVideoDims;
+    const safeW = Math.max(1, activeVideoDims.w);
+    const safeH = Math.max(1, activeVideoDims.h);
+    const videoRatio = safeW / safeH;
+
+    const activePhotoDims = photoDimensions[photoIndex] || { w: 1, h: 1 };
+    const safePW = Math.max(1, activePhotoDims.w);
+    const safePH = Math.max(1, activePhotoDims.h);
+    const photoRatio = safePW / safePH;
+
+    const generalOptions =
+      effectiveMediaType === 'photos' && activePhotos.length > 1 ? [] : buildGeneralPickerOptions();
+
+    return (
+      <div className="w-full space-y-4 dz-animate-enter">
+        {/* Top Bar: Clean Back Button + Unboxed Metadata */}
+        <div className="flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={onBackToHome}
+            className="min-h-[44px] inline-flex items-center gap-2 pr-2 rounded-lg text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 active:scale-[0.985] transition-colors cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            aria-label="Kembali ke Beranda"
+          >
+            <span className="w-9 h-9 rounded-lg bg-white dark:bg-[#151e2e] border border-slate-200 dark:border-slate-800 group-hover:border-blue-500 flex items-center justify-center transition-colors">
+              <ArrowLeft className="w-4 h-4" />
+            </span>
+            <span className="text-sm font-semibold whitespace-nowrap">Kembali</span>
+          </button>
+
+          <div className="flex items-center gap-1.5 text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums truncate">
+            <span className="font-semibold text-blue-600 dark:text-blue-400">{platformLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span className="truncate">{topBarFormatLabel}</span>
+            {displayDuration && displayDuration !== '00:00' && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{displayDuration}</span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Main Responsive Grid: Desktop 2-Column / Mobile Clean Vertical Stack */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-start">
+          {/* LEFT COLUMN: Media Showcase + Carousel Strip */}
+          <div className="lg:col-span-7 space-y-3 min-w-0">
+            {effectiveMediaType === 'video' && (
+              <div className="w-full flex justify-center">
+                {!videoDimensions && displayThumbnail && media.platform !== 'youtube' && (
+                  <img
+                    src={displayThumbnail}
+                    alt=""
+                    aria-hidden="true"
+                    referrerPolicy="no-referrer"
+                    onLoad={(e) => {
+                      const img = e.currentTarget;
+                      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                        setThumbHintDimensions({ w: img.naturalWidth, h: img.naturalHeight });
+                      }
+                    }}
+                    className="hidden"
+                  />
+                )}
+                <div
+                  style={{
+                    aspectRatio: `${safeW} / ${safeH}`,
+                    width:
+                      videoRatio >= 1.25
+                        ? '100%'
+                        : `min(100%, ${Math.round(540 * videoRatio)}px, calc(100vh * ${(0.64 * videoRatio).toFixed(4)}))`,
+                    maxHeight: '64vh'
+                  }}
+                  className="relative rounded-xl overflow-hidden bg-slate-950 border border-slate-200 dark:border-slate-800 transition-[width] duration-200"
+                >
+                  {activeVideoUrl && !videoError ? (
+                    <>
+                      <video
+                        key={`${activeVideoUrl}_${videoRetryCount}`}
+                        src={
+                          videoRetryCount > 0
+                            ? `${activeVideoUrl}${activeVideoUrl.includes('?') ? '&' : '?'}cb=${videoRetryCount}`
+                            : activeVideoUrl
+                        }
+                        poster={displayThumbnail || undefined}
+                        controls
+                        playsInline
+                        preload="auto"
+                        onLoadStart={() => setIsVideoBuffering(true)}
+                        onWaiting={() => setIsVideoBuffering(true)}
+                        onLoadedMetadata={(e) => {
+                          const v = e.currentTarget;
+                          if (v.videoWidth > 0 && v.videoHeight > 0) {
+                            setVideoDimensions({ w: v.videoWidth, h: v.videoHeight });
+                          }
+                        }}
+                        onLoadedData={() => setIsVideoBuffering(false)}
+                        onCanPlay={() => setIsVideoBuffering(false)}
+                        onPlaying={() => setIsVideoBuffering(false)}
+                        onSeeked={() => setIsVideoBuffering(false)}
+                        onError={() => {
+                          if (videoRetryCount < 1) {
+                            setIsVideoBuffering(true);
+                            setVideoRetryCount((c) => c + 1);
+                          } else {
+                            setIsVideoBuffering(false);
+                            setVideoError(true);
+                          }
+                        }}
+                        className="w-full h-full object-contain bg-black"
+                      />
+                      {isVideoBuffering && (
+                        <div className="pointer-events-none absolute top-2.5 left-2.5 z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-700 text-white text-[11px] font-medium">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400" />
+                          <span>Memuat pratinjau...</span>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="relative w-full h-full flex flex-col items-center justify-center bg-slate-900 text-slate-200">
+                      {displayThumbnail && (
+                        <img
+                          src={displayThumbnail}
+                          alt={displayTitle || 'Preview video'}
+                          referrerPolicy="no-referrer"
+                          className="absolute inset-0 w-full h-full object-cover opacity-50"
+                        />
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-black/25" />
+                      <div className="relative z-10 flex flex-col items-center gap-2 p-5 text-center max-w-xs">
+                        <div className="w-11 h-11 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center">
+                          <Film className="w-5 h-5 text-blue-300" />
+                        </div>
+                        <p className="text-xs sm:text-sm font-medium text-white leading-relaxed">
+                          Pratinjau streaming tidak tersedia, media siap langsung diunduh
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {effectiveMediaType === 'audio' && (
+              <AudioPreviewCard
+                audioUrl={activeAudioUrl}
+                title={displayTitle}
+                author={displayAuthor}
+                genre={media.genre}
+                thumbnail={displayThumbnail}
+                fallbackDuration={media.duration}
+                playTrigger={0}
+                isPreviewClip={false}
+                onPlayingStateChange={setIsPreviewPlaying}
+                isNew={true}
+              />
+            )}
+
+            {effectiveMediaType === 'photos' && (
+              <div className="space-y-3">
+                <div className="w-full flex justify-center">
+                  <div
+                    style={{
+                      aspectRatio: `${safePW} / ${safePH}`,
+                      width:
+                        photoRatio >= 1.25
+                          ? '100%'
+                          : `min(100%, ${Math.round(540 * photoRatio)}px, calc(100vh * ${(0.64 * photoRatio).toFixed(4)}))`,
+                      maxHeight: '64vh'
+                    }}
+                    className="relative rounded-xl overflow-hidden bg-slate-950 border border-slate-200 dark:border-slate-800 transition-[width] duration-200"
+                  >
+                    {activePhotos[photoIndex] ? (
+                      <img
+                        src={activePhotos[photoIndex]}
+                        alt={`${displayTitle} (${photoIndex + 1})`}
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        onLoad={(e) => {
+                          const img = e.currentTarget;
+                          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                            setPhotoDimensions((prev) => ({
+                              ...prev,
+                              [photoIndex]: { w: img.naturalWidth, h: img.naturalHeight }
+                            }));
+                          }
+                        }}
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-slate-400">
+                        <ImageIcon className="w-10 h-10" />
+                      </div>
+                    )}
+
+                    {activePhotos.length > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setPhotoIndex((p) => (p > 0 ? p - 1 : activePhotos.length - 1))}
+                          className="absolute left-2.5 top-1/2 -translate-y-1/2 w-10 h-10 rounded-lg bg-black/70 hover:bg-black/90 text-white flex items-center justify-center border border-white/15 cursor-pointer transition-colors active:scale-95"
+                          aria-label="Foto sebelumnya"
+                        >
+                          <ChevronLeft className="w-5 h-5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPhotoIndex((p) => (p < activePhotos.length - 1 ? p + 1 : 0))}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 w-10 h-10 rounded-lg bg-black/70 hover:bg-black/90 text-white flex items-center justify-center border border-white/15 cursor-pointer transition-colors active:scale-95"
+                          aria-label="Foto berikutnya"
+                        >
+                          <ChevronRight className="w-5 h-5" />
+                        </button>
+                        <div className="absolute bottom-2.5 right-2.5 px-2 py-0.5 rounded-md bg-black/75 text-white text-[11px] font-mono tabular-nums font-semibold">
+                          {photoIndex + 1} / {activePhotos.length}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {activePhotos.length > 1 && (
+                  <>
+                    <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                      {activePhotos.map((imgUrl, idx) => {
+                        const active = idx === photoIndex;
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => setPhotoIndex(idx)}
+                            className={`relative w-12 h-12 sm:w-14 sm:h-14 rounded-lg overflow-hidden shrink-0 cursor-pointer transition-opacity ${
+                              active
+                                ? 'ring-2 ring-blue-500 opacity-100'
+                                : 'opacity-65 hover:opacity-95 ring-1 ring-slate-300 dark:ring-slate-700'
+                            }`}
+                            aria-label={`Pilih foto ${idx + 1}`}
+                          >
+                            <img
+                              src={imgUrl}
+                              alt={`Slide ${idx + 1}`}
+                              loading="lazy"
+                              decoding="async"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                            <span className="absolute bottom-0.5 left-0.5 px-1 py-0.5 rounded bg-black/75 text-white text-[9px] font-mono tabular-nums font-bold leading-none">
+                              {idx + 1}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {(() => {
+                      const currentPhotoUrl = activePhotos[photoIndex];
+                      const singleStatus = photoDownloadStatuses[photoIndex];
+                      return (
+                        <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#151e2e] border border-slate-200 dark:border-slate-800">
+                          <div className="min-w-0">
+                            <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              Foto #{photoIndex + 1} dari {activePhotos.length}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              Simpan satu gambar ini saja
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (currentPhotoUrl && singleStatus !== 'downloading') {
+                                onDownloadSinglePhoto?.(currentPhotoUrl, photoIndex);
+                              }
+                            }}
+                            disabled={!currentPhotoUrl || singleStatus === 'downloading'}
+                            aria-label={`Unduh Foto #${photoIndex + 1}`}
+                            className={`min-h-[40px] px-3.5 rounded-lg font-semibold text-xs flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer active:scale-[0.98] disabled:opacity-60 ${
+                              singleStatus === 'done'
+                                ? 'bg-teal-700 hover:bg-teal-600 text-white'
+                                : singleStatus === 'error'
+                                  ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                            }`}
+                          >
+                            {singleStatus === 'downloading' ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>Mengunduh...</span>
+                              </>
+                            ) : singleStatus === 'done' ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                                <span>Terunduh</span>
+                              </>
+                            ) : singleStatus === 'error' ? (
+                              <>
+                                <AlertCircle className="w-3.5 h-3.5" />
+                                <span>Coba Lagi</span>
+                              </>
+                            ) : (
+                              <>
+                                <Download className="w-3.5 h-3.5 stroke-[2.2]" />
+                                <span>Unduh #{photoIndex + 1}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })()}
+                  </>
+                )}
+
+                {media.formats.some((f) => f.type === 'video') && onOpenVideoFormatModal && (
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#151e2e] border border-slate-200 dark:border-slate-800">
+                    <span className="text-xs text-slate-600 dark:text-slate-300">
+                      Postingan ini juga memuat video slide
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenVideoFormatModal}
+                      className="min-h-[36px] px-3 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-900/60 border border-blue-200 dark:border-blue-900/60 text-blue-700 dark:text-blue-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
+                    >
+                      <Film className="w-3.5 h-3.5" />
+                      <span>Pilih Video</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* RIGHT COLUMN: Info + Stats Card & Resolution/Format Download Picker */}
+          <div className="lg:col-span-5 space-y-4 min-w-0">
+            {/* Grouped Info & Metric Card */}
+            <div className="bg-white dark:bg-[#151e2e] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden divide-y divide-slate-100 dark:divide-slate-800/80">
+              <div className="p-3.5 sm:p-4 space-y-2">
+                <p className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 tabular-nums">
+                  {platformLabel} · {effectiveMediaType === 'photos' ? 'Foto' : effectiveMediaType === 'audio' ? 'Audio' : 'Video'}
+                  {displayDuration && displayDuration !== '00:00' ? ` · ${displayDuration}` : ''}
+                </p>
+
+                <h1 className="text-[15px] sm:text-base font-bold text-slate-900 dark:text-slate-100 leading-snug line-clamp-3">
+                  {displayTitle || 'Media DownloaderZero'}
+                </h1>
+
+                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <User className="w-3.5 h-3.5 shrink-0 text-slate-400 dark:text-slate-500" />
+                    <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
+                      {displayAuthor || 'Creator'}
+                    </span>
+                  </span>
+                  {media.album && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="truncate">{media.album}</span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Compact 3-Column Metric Strip */}
+              <div className="grid grid-cols-3 divide-x divide-slate-100 dark:divide-slate-800/80">
+                <div className="py-2.5 px-2 flex flex-col items-center text-center gap-0.5">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <Eye className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                    <span>Views</span>
+                  </span>
+                  <span className="text-[13px] sm:text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {formatCount(media.views)}
+                  </span>
+                </div>
+
+                <div className="py-2.5 px-2 flex flex-col items-center text-center gap-0.5">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <Heart className="w-3 h-3 text-rose-500 dark:text-rose-400" />
+                    <span>Like</span>
+                  </span>
+                  <span className="text-[13px] sm:text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {formatCount(media.likes)}
+                  </span>
+                </div>
+
+                <div className="py-2.5 px-2 flex flex-col items-center text-center gap-0.5">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <MessageCircle className="w-3 h-3 text-amber-500 dark:text-amber-400" />
+                    <span>Komen</span>
+                  </span>
+                  <span className="text-[13px] sm:text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                    {formatCount(media.comments)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Error Notice */}
+            {errorMessage && (
+              <div className="px-3.5 py-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-200 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-red-500 dark:text-red-400 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{errorMessage}</span>
+              </div>
+            )}
+
+            {/* Resolution & Format Download Picker */}
+            <section aria-label="Pilih Resolusi atau Format Unduhan" className="space-y-2">
+              <div className="flex items-baseline justify-between gap-2 px-0.5">
+                <div className="flex items-baseline gap-1.5 min-w-0">
+                  <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100 tracking-wide whitespace-nowrap">
+                    {effectiveMediaType === 'photos' && activePhotos.length > 1
+                      ? 'Pilih Format Unduhan'
+                      : 'Pilih Resolusi & Format'}
+                  </h2>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {effectiveMediaType === 'photos' && activePhotos.length > 1
+                      ? `· ${activePhotos.length} foto`
+                      : '· Ketuk untuk mengunduh'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-[#151e2e] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden divide-y divide-slate-100 dark:divide-slate-800/80">
+                {effectiveMediaType === 'photos' && activePhotos.length > 1 ? (
+                  <>
+                    {activePhotos[photoIndex] && (
+                      <button
+                        type="button"
+                        onClick={() => onDownloadSinglePhoto?.(activePhotos[photoIndex], photoIndex)}
+                        className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 active:bg-slate-100 dark:active:bg-slate-800/70 transition-colors cursor-pointer text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+                            <ImageIcon className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 block truncate">
+                              Foto #{photoIndex + 1} (Ultra HD)
+                            </span>
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400 block truncate">
+                              Simpan foto ini saja ke perangkat
+                            </span>
+                          </div>
+                        </div>
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 group-hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors">
+                          <Download className="w-3.5 h-3.5 stroke-[2.2]" />
+                          <span>Unduh</span>
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => (onDownloadAllPhotosZip ? onDownloadAllPhotosZip() : onClickDownload())}
+                      className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 active:bg-slate-100 dark:active:bg-slate-800/70 transition-colors cursor-pointer text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                          <FileArchive className="w-4 h-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 block truncate">
+                            Semua Foto ({activePhotos.length} · ZIP)
+                          </span>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 block truncate">
+                            Kemasan arsip ZIP resolusi Ultra HD
+                          </span>
+                        </div>
+                      </div>
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 group-hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors">
+                        <FileArchive className="w-3.5 h-3.5" />
+                        <span>Unduh ZIP</span>
+                      </span>
+                    </button>
+                  </>
+                ) : (
+                  generalOptions.map((opt) => {
+                    const IconComp = opt.kind === 'audio' ? Music : opt.kind === 'photos' ? ImageIcon : Film;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => onSelectNewUiFormat?.(opt.format)}
+                        className="w-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 active:bg-slate-100 dark:active:bg-slate-800/70 transition-colors cursor-pointer text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                            opt.kind === 'audio'
+                              ? 'bg-emerald-50 dark:bg-emerald-950/45 text-emerald-600 dark:text-emerald-400'
+                              : opt.key === 'original'
+                                ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}>
+                            <IconComp className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 block truncate">
+                              {opt.label}
+                            </span>
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400 block truncate tabular-nums">
+                              {opt.subtitle}
+                            </span>
+                          </div>
+                        </div>
+
+                        <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold shrink-0 whitespace-nowrap transition-colors ${
+                          opt.kind === 'audio'
+                            ? 'bg-emerald-600 group-hover:bg-emerald-700 text-white'
+                            : 'bg-blue-600 group-hover:bg-blue-700 text-white'
+                        }`}>
+                          <Download className="w-3.5 h-3.5 stroke-[2.2]" />
+                          <span>Unduh</span>
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="w-full space-y-5 sm:space-y-6 dz-animate-enter">
@@ -1239,128 +2094,44 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
           </div>
         </div>
 
-        {/* Unified Cross-Platform Video Audio Song Attribution Strip */}
-        {!isSpotify && effectiveMediaType !== 'photos' && (songLoading || media.songInfo || onDetectSong) && (
-          <div className={`p-3 sm:p-3.5 rounded-2xl border flex items-center justify-between gap-3 ${
+        {/* Sleek Unified Metric Strip with Hairline Dividers (excluded for Spotify & TeraBox) */}
+        {!isSpotify && !isTerabox && (
+          <div className={`grid grid-cols-3 divide-x rounded-2xl border shadow-sm ${
             isNew
-              ? 'bg-white dark:bg-[#1f2937] border-slate-200 dark:border-slate-700'
-              : 'bg-gradient-to-r from-sky-50/90 via-indigo-50/60 to-cyan-50/85 dark:from-[#0b1b40] dark:via-[#0a1839] dark:to-[#081a38] border-sky-200/80 dark:border-cyan-500/25'
+              ? 'divide-slate-200 dark:divide-slate-700 bg-white dark:bg-[#1f2937] border-slate-200 dark:border-slate-700'
+              : 'divide-slate-200 dark:divide-blue-800/60 bg-white/90 dark:bg-[#091635]/90 border-slate-200/90 dark:border-blue-500/20'
           }`}>
-            <div className="flex items-center gap-3 min-w-0 flex-1">
-              {songLoading ? (
-                <div className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
-                  isNew
-                    ? 'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800'
-                    : 'bg-sky-100 dark:bg-cyan-500/15 border-sky-200 dark:border-cyan-400/30'
-                }`}>
-                  <Loader2 className={`w-4 h-4 animate-spin ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
-                </div>
-              ) : media.songInfo?.status === 'detected' && media.songInfo.cover ? (
-                <img
-                  src={media.songInfo.cover}
-                  alt={media.songInfo.title || 'Lagu'}
-                  referrerPolicy="no-referrer"
-                  className="w-10 h-10 rounded-xl object-cover border border-slate-200 dark:border-white/15 shrink-0"
-                />
-              ) : (
-                <div className={`w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 shadow-sm ${
-                  isNew ? 'bg-blue-600' : 'bg-gradient-to-br from-sky-500 to-cyan-500'
-                }`}>
-                  <Music className="w-4 h-4" />
-                </div>
-              )}
-
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className={`text-[10px] font-extrabold uppercase tracking-wider ${
-                    isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-700 dark:text-cyan-300'
-                  }`}>
-                    Lagu dalam Video
-                  </span>
-                  {media.songInfo?.status === 'detected' && (
-                    <span className="px-1.5 py-0.5 rounded bg-emerald-100/90 dark:bg-emerald-500/20 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
-                      {media.songInfo.method === 'audio-content'
-                        ? 'Dari Audio Video'
-                        : media.songInfo.method === 'catalog'
-                          ? 'Terverifikasi'
-                          : 'Metadata'}
-                    </span>
-                  )}
-                </div>
-                {songLoading ? (
-                  <p className="text-xs font-medium text-slate-600 dark:text-slate-300 truncate mt-0.5">
-                    Memindai audio untuk mengenali judul lagu...
-                  </p>
-                ) : media.songInfo?.status === 'detected' && media.songInfo.title ? (
-                  <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate mt-0.5">
-                    {media.songInfo.title}
-                    {media.songInfo.artist ? (
-                      <span className="font-medium text-slate-600 dark:text-slate-300"> · {media.songInfo.artist}</span>
-                    ) : null}
-                  </p>
-                ) : (
-                  <p className="text-xs text-slate-600 dark:text-slate-300/90 truncate mt-0.5">
-                    {media.songInfo?.status === 'no_song'
-                      ? (media.songInfo.reason || 'Audio original / tidak ada lagu terdeteksi')
-                      : (media.songInfo?.reason || 'Ketuk Pindai Audio untuk deteksi lagu dari isi video')}
-                  </p>
-                )}
-              </div>
+            <div className="py-3.5 px-3 flex flex-col items-center text-center gap-1">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                <Eye className={`w-3.5 h-3.5 ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
+                <span>Views</span>
+              </span>
+              <span className="text-sm sm:text-base font-extrabold tabular-nums text-slate-900 dark:text-white">
+                {formatCount(media.views)}
+              </span>
             </div>
 
-            {!songLoading && onDetectSong && (
-              <button
-                type="button"
-                onClick={onDetectSong}
-                className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition-colors ${
-                  isNew
-                    ? 'bg-slate-50 dark:bg-[#111827] hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700 text-blue-600 dark:text-blue-400'
-                    : 'bg-white/90 dark:bg-slate-900/70 hover:bg-white dark:hover:bg-slate-800 border-sky-200 dark:border-cyan-500/30 text-sky-700 dark:text-cyan-300'
-                }`}
-              >
-                <RefreshCw className="w-3 h-3" />
-                <span>{media.songInfo?.status === 'detected' ? 'Pindai Ulang' : 'Pindai Audio'}</span>
-              </button>
-            )}
+            <div className="py-3.5 px-3 flex flex-col items-center text-center gap-1">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                <Heart className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400" />
+                <span>Like</span>
+              </span>
+              <span className="text-sm sm:text-base font-extrabold tabular-nums text-slate-900 dark:text-white">
+                {formatCount(media.likes)}
+              </span>
+            </div>
+
+            <div className="py-3.5 px-3 flex flex-col items-center text-center gap-1">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                <MessageCircle className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />
+                <span>Komen</span>
+              </span>
+              <span className="text-sm sm:text-base font-extrabold tabular-nums text-slate-900 dark:text-white">
+                {formatCount(media.comments)}
+              </span>
+            </div>
           </div>
         )}
-
-        {/* Sleek Unified Metric Strip with Hairline Dividers */}
-        <div className={`grid grid-cols-3 divide-x rounded-2xl border shadow-sm ${
-          isNew
-            ? 'divide-slate-200 dark:divide-slate-700 bg-white dark:bg-[#1f2937] border-slate-200 dark:border-slate-700'
-            : 'divide-slate-200 dark:divide-blue-800/60 bg-white/90 dark:bg-[#091635]/90 border-slate-200/90 dark:border-blue-500/20'
-        }`}>
-          <div className="py-3.5 px-3 flex flex-col items-center text-center gap-1">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-              <Eye className={`w-3.5 h-3.5 ${isNew ? 'text-blue-600 dark:text-blue-400' : 'text-sky-600 dark:text-cyan-400'}`} />
-              <span>Views</span>
-            </span>
-            <span className="text-sm sm:text-base font-extrabold tabular-nums text-slate-900 dark:text-white">
-              {formatCount(media.views)}
-            </span>
-          </div>
-
-          <div className="py-3.5 px-3 flex flex-col items-center text-center gap-1">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-              <Heart className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400" />
-              <span>Like</span>
-            </span>
-            <span className="text-sm sm:text-base font-extrabold tabular-nums text-slate-900 dark:text-white">
-              {formatCount(media.likes)}
-            </span>
-          </div>
-
-          <div className="py-3.5 px-3 flex flex-col items-center text-center gap-1">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-              <MessageCircle className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />
-              <span>Komen</span>
-            </span>
-            <span className="text-sm sm:text-base font-extrabold tabular-nums text-slate-900 dark:text-white">
-              {formatCount(media.comments)}
-            </span>
-          </div>
-        </div>
       </div>
 
       {/* ZONE 4: Standalone File / Track Selector Section (TeraBox unlimited checkboxes + per-file download, Spotify 1 track) */}

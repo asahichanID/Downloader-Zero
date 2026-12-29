@@ -334,21 +334,26 @@ function normalizeFbTitle(rawTitle: string): {
   cleanTitle: string;
   views?: string;
   likes?: string;
+  comments?: string;
 } {
   let text = decodeHtmlEntities(rawTitle || '').replace(/\s+/g, ' ').trim();
   let views: string | undefined;
   let likes: string | undefined;
+  let comments: string | undefined;
 
-  // Example og:title: "2.8M views · 1.3K reactions | How to share with just friends. | Facebook"
+  // Example og:title: "2.8M views · 1.3K reactions · 420 comments | How to share with just friends. | Facebook"
   const ogMetricMatch = text.match(
-    /^([\d.,]+\s*[KMB]?\s*views?)(?:\s*[·•]\s*([\d.,]+\s*[KMB]?\s*(?:reactions?|likes?)))?\s*\|\s*(.+)$/i
+    /^([\d.,]+\s*[KMB]?\s*(?:views?|tayangan|plays?))(?:\s*[·•]\s*([\d.,]+\s*[KMB]?\s*(?:reactions?|likes?|suka|tanggapan)))?(?:\s*[·•]\s*([\d.,]+\s*[KMB]?\s*(?:comments?|komentar)))?\s*\|\s*(.+)$/i
   );
   if (ogMetricMatch) {
-    views = ogMetricMatch[1].replace(/\s*views?/i, '').trim();
+    views = ogMetricMatch[1].replace(/\s*(?:views?|tayangan|plays?)/i, '').trim();
     if (ogMetricMatch[2]) {
-      likes = ogMetricMatch[2].replace(/\s*(?:reactions?|likes?)/i, '').trim();
+      likes = ogMetricMatch[2].replace(/\s*(?:reactions?|likes?|suka|tanggapan)/i, '').trim();
     }
-    text = ogMetricMatch[3].trim();
+    if (ogMetricMatch[3]) {
+      comments = ogMetricMatch[3].replace(/\s*(?:comments?|komentar)/i, '').trim();
+    }
+    text = ogMetricMatch[4].trim();
   }
 
   text = text
@@ -357,7 +362,7 @@ function normalizeFbTitle(rawTitle: string): {
     .replace(/^Facebook$/i, '')
     .trim();
 
-  return { cleanTitle: text, views, likes };
+  return { cleanTitle: text, views, likes, comments };
 }
 
 function isUsefulThumbnailUrl(u: string): boolean {
@@ -424,14 +429,34 @@ function inspectJsonObjectForFbVideo(
         acc.thumbnail = cleanFacebookMediaUrl(thumbUri);
       }
     }
-    if (!acc.views && typeof node.video_view_count === 'number' && node.video_view_count > 0) {
-      acc.views = String(node.video_view_count);
+    if (acc.views === undefined) {
+      const vVal =
+        node.video_view_count ??
+        node.play_count ??
+        node.feedback?.video_view_count_renderer?.feedback?.video_view_count ??
+        node.video_view_count_reduced;
+      if (typeof vVal === 'number' && vVal >= 0) acc.views = String(vVal);
+      else if (typeof vVal === 'string' && /^[\d.,]+\s*[KMB]?$/i.test(vVal.trim())) acc.views = vVal.trim();
     }
-    if (!acc.likes && typeof node.reaction_count?.count === 'number') {
-      acc.likes = String(node.reaction_count.count);
+    if (acc.likes === undefined) {
+      const lVal =
+        node.reaction_count?.count ??
+        node.feedback?.reaction_count?.count ??
+        node.feedback?.likers?.count ??
+        node.likers?.count ??
+        node.i18n_reaction_count;
+      if (typeof lVal === 'number' && lVal >= 0) acc.likes = String(lVal);
+      else if (typeof lVal === 'string' && /^[\d.,]+\s*[KMB]?$/i.test(lVal.trim())) acc.likes = lVal.trim();
     }
-    if (!acc.comments && typeof node.total_comment_count === 'number') {
-      acc.comments = String(node.total_comment_count);
+    if (acc.comments === undefined) {
+      const cVal =
+        node.total_comment_count ??
+        node.comment_count?.total_count ??
+        node.feedback?.comment_rendering_instance?.comments?.total_count ??
+        node.feedback?.comments?.total_count ??
+        node.i18n_comment_count;
+      if (typeof cVal === 'number' && cVal >= 0) acc.comments = String(cVal);
+      else if (typeof cVal === 'string' && /^[\d.,]+\s*[KMB]?$/i.test(cVal.trim())) acc.comments = cVal.trim();
     }
 
     const masterW = Number(node.width || node.original_width || 0);
@@ -557,14 +582,18 @@ async function parseFacebookHtmlDocument(html: string): Promise<ParsedFacebookPa
   if (ogTitle) {
     const norm = normalizeFbTitle(ogTitle);
     if (norm.cleanTitle) acc.title = norm.cleanTitle;
-    if (norm.views) acc.views = norm.views;
-    if (norm.likes) acc.likes = norm.likes;
+    if (norm.views !== undefined) acc.views = norm.views;
+    if (norm.likes !== undefined) acc.likes = norm.likes;
+    if (norm.comments !== undefined) acc.comments = norm.comments;
   }
 
   const ogDesc = $('meta[property="og:description"]').attr('content') || '';
-  if (ogDesc && !acc.title) {
+  if (ogDesc) {
     const normDesc = normalizeFbTitle(ogDesc);
-    if (normDesc.cleanTitle) acc.title = normDesc.cleanTitle;
+    if (!acc.title && normDesc.cleanTitle) acc.title = normDesc.cleanTitle;
+    if (acc.views === undefined && normDesc.views !== undefined) acc.views = normDesc.views;
+    if (acc.likes === undefined && normDesc.likes !== undefined) acc.likes = normDesc.likes;
+    if (acc.comments === undefined && normDesc.comments !== undefined) acc.comments = normDesc.comments;
   }
 
   const ogImage = $('meta[property="og:image"]').attr('content') || '';

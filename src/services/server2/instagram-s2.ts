@@ -649,9 +649,22 @@ async function fetchViaEmbedCaptioned(shortcode: string, isReel: boolean): Promi
       const $ = cheerio.load(html);
       const author = $('.UsernameText').first().text().trim() || undefined;
       const title = $('.Caption').first().text().trim() || undefined;
-      const likes = (html.match(/([\d,.KMB]+)\s+likes/i) || html.match(/"edge_media_preview_like":\{"count":(\d+)/))?.[1];
-      const comments = (html.match(/([\d,.KMB]+)\s+comments/i) || html.match(/"edge_media_to_comment":\{"count":(\d+)/))?.[1];
-      const views = html.match(/"video_view_count":(\d+)/)?.[1];
+      const likes = (
+        html.match(/([\d,.]+[KMB]?)\s+likes/i) ||
+        html.match(/"edge_media_preview_like":\{"count":(\d+)/) ||
+        html.match(/"like_count":(\d+)/)
+      )?.[1];
+      const comments = (
+        html.match(/([\d,.]+[KMB]?)\s+comments/i) ||
+        html.match(/"edge_media_to_comment":\{"count":(\d+)/) ||
+        html.match(/"comment_count":(\d+)/)
+      )?.[1];
+      const views = (
+        html.match(/"video_view_count":(\d+)/) ||
+        html.match(/"play_count":(\d+)/) ||
+        html.match(/"view_count":(\d+)/) ||
+        html.match(/([\d,.]+[KMB]?)\s+views/i)
+      )?.[1];
 
       const videoUrls: string[] = [];
       const imageUrls: string[] = [];
@@ -746,12 +759,14 @@ export async function scrapeInstagramServer2(rawUrl: string): Promise<MediaMetad
       comments = node.comment_count;
     }
 
-    // Fallback likes/comments from og:description ("638K likes, 13K comments - ...")
-    if ((likes === undefined || comments === undefined) && ssr.ogDescription) {
+    // Fallback likes/comments/views from og:description ("638K likes, 13K comments - ...")
+    if ((likes === undefined || comments === undefined || views === undefined) && ssr.ogDescription) {
       const ogL = ssr.ogDescription.match(/([\d.,]+[KMB]?)\s+likes/i)?.[1];
       const ogC = ssr.ogDescription.match(/([\d.,]+[KMB]?)\s+comments/i)?.[1];
+      const ogV = ssr.ogDescription.match(/([\d.,]+[KMB]?)\s+(?:views|plays)/i)?.[1];
       if (likes === undefined && ogL) likes = ogL;
       if (comments === undefined && ogC) comments = ogC;
+      if (views === undefined && ogV) views = ogV;
     }
 
     // Parse Carousel vs Single Media
@@ -939,15 +954,17 @@ export async function scrapeInstagramServer2(rawUrl: string): Promise<MediaMetad
     }
   }
 
-  // ----------------- TIER 3: embed/captioned Fallback -----------------
-  if (formats.length === 0) {
+  // ----------------- TIER 3: embed/captioned Fallback (also enriches missing stats) -----------------
+  if (formats.length === 0 || views === undefined || likes === undefined || comments === undefined) {
     const emb = await fetchViaEmbedCaptioned(shortcode, isReel);
     if (emb) {
       if (!title && emb.title) title = emb.title;
       if (author === 'Instagram Creator' && emb.author) author = emb.author;
-      if (likes === undefined && emb.likes) likes = emb.likes;
-      if (comments === undefined && emb.comments) comments = emb.comments;
-      if (views === undefined && emb.views) views = emb.views;
+      if (likes === undefined && emb.likes !== undefined) likes = emb.likes;
+      if (comments === undefined && emb.comments !== undefined) comments = emb.comments;
+      if (views === undefined && emb.views !== undefined) views = emb.views;
+
+      if (formats.length === 0) {
 
       if (emb.videoUrls.length > 0) {
         formats.push({
@@ -991,6 +1008,7 @@ export async function scrapeInstagramServer2(rawUrl: string): Promise<MediaMetad
             note: 'Foto Instagram Direct CDN'
           });
         }
+      }
       }
     }
   }

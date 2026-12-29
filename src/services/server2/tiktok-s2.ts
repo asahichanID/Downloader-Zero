@@ -589,10 +589,18 @@ async function fetchTikTokWebHtmlData(targetUrl: string, awemeId: string): Promi
             : undefined,
           images: imgs.length > 0 ? imgs : undefined,
           ...(normalizedGearList.length > 0 ? { gears: normalizedGearList } : {}),
-          play_count: item.stats?.playCount ? Number(item.stats.playCount) : undefined,
-          digg_count: item.stats?.diggCount ? Number(item.stats.diggCount) : undefined,
-          comment_count: item.stats?.commentCount ? Number(item.stats.commentCount) : undefined,
-          share_count: item.stats?.shareCount ? Number(item.stats.shareCount) : undefined,
+          play_count: (item.stats?.playCount ?? item.statsV2?.playCount) !== undefined && (item.stats?.playCount ?? item.statsV2?.playCount) !== ''
+            ? Number(item.stats?.playCount ?? item.statsV2?.playCount)
+            : undefined,
+          digg_count: (item.stats?.diggCount ?? item.statsV2?.diggCount) !== undefined && (item.stats?.diggCount ?? item.statsV2?.diggCount) !== ''
+            ? Number(item.stats?.diggCount ?? item.statsV2?.diggCount)
+            : undefined,
+          comment_count: (item.stats?.commentCount ?? item.statsV2?.commentCount) !== undefined && (item.stats?.commentCount ?? item.statsV2?.commentCount) !== ''
+            ? Number(item.stats?.commentCount ?? item.statsV2?.commentCount)
+            : undefined,
+          share_count: (item.stats?.shareCount ?? item.statsV2?.shareCount) !== undefined && (item.stats?.shareCount ?? item.statsV2?.shareCount) !== ''
+            ? Number(item.stats?.shareCount ?? item.statsV2?.shareCount)
+            : undefined,
           author: item.author
             ? {
                 id: String(item.author.id || ''),
