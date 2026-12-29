@@ -38,8 +38,11 @@ import {
   pickBestMuxedProxySourceUrl,
   isHostKnownSlowForDirectPreview,
   markHostSlowForDirectPreview,
-  getOriginForPreconnect
+  getOriginForPreconnect,
+  isYouTubeMusicUrl
 } from '../utils/directStream.ts';
+import { YouTubeMusicPreview } from './YouTubeMusicPreview.tsx';
+import { SpotifyMusicPreview } from './SpotifyMusicPreview.tsx';
 
 export type BerandaStage = 'idle' | 'preparing' | 'preview' | 'downloading' | 'completed';
 
@@ -92,7 +95,7 @@ interface BerandaResultViewProps {
 }
 
 const formatSecs = (s: number) => {
-  if (!s || isNaN(s) || s < 0) return '00:00';
+  if (typeof s !== 'number' || !Number.isFinite(s) || s < 0) return '00:00';
   const m = Math.floor(s / 60);
   const sec = Math.floor(s % 60);
   return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
@@ -154,10 +157,12 @@ const AudioPreviewCard: React.FC<AudioPreviewCardProps> = React.memo(({
     audio.preload = 'metadata';
 
     audio.onloadedmetadata = () => {
-      if (audio.duration && !isNaN(audio.duration)) {
+      if (typeof audio.duration === 'number' && Number.isFinite(audio.duration) && audio.duration > 0) {
         setAudioDuration(audio.duration);
+      } else if (fallbackDuration && Number.isFinite(fallbackDuration) && fallbackDuration > 0) {
+        setAudioDuration(fallbackDuration);
       } else {
-        setAudioDuration(fallbackDuration || 30);
+        setAudioDuration(30);
       }
     };
     audio.ontimeupdate = () => {
@@ -485,6 +490,7 @@ const NextUrlComposerCard: React.FC<NextUrlComposerCardProps> = React.memo(({
   const detectedName = (() => {
     const u = nextUrl.trim().toLowerCase();
     if (!u) return '';
+    if (u.includes('music.youtube.com')) return 'YouTube Music';
     if (u.includes('youtube.com') || u.includes('youtu.be')) return 'YouTube';
     if (u.includes('tiktok.com')) return 'TikTok';
     if (u.includes('instagram.com') || u.includes('instagr.am')) return 'Instagram';
@@ -738,6 +744,8 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
 
   const isTerabox = media?.platform === 'terabox';
   const isSpotify = media?.platform === 'spotify';
+  const isYoutubeMusic =
+    media?.platform === 'youtube' && Boolean(media?.isYoutubeMusic || isYouTubeMusicUrl(media?.url));
 
   const effectiveMediaType: 'video' | 'audio' | 'photos' | 'file' = (() => {
     if (isTerabox && activeTeraboxFile) {
@@ -869,7 +877,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
 
   // Preconnect & DNS-prefetch top direct CDN origins to slash TLS handshake & startup latency
   useEffect(() => {
-    if (effectiveMediaType !== 'video' || typeof document === 'undefined') return;
+    if (isYoutubeMusic || effectiveMediaType !== 'video' || typeof document === 'undefined') return;
     const origins = new Set<string>();
     for (const candidate of directCandidates.slice(0, 3)) {
       const origin = getOriginForPreconnect(candidate);
@@ -1146,7 +1154,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
       ? activeTeraboxFile.durationFormatted
       : media?.durationFormatted;
 
-  const isGeneralNewLayout = isNew && !isSpotify && !isTerabox;
+  const isGeneralNewLayout = isNew && !isSpotify && !isTerabox && !isYoutubeMusic;
 
   // ==================== STAGE 1: PREPARING ====================
   if (stage === 'preparing') {
@@ -1493,6 +1501,74 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
     : effectiveMediaType === 'photos'
       ? 'Ultra HD'
       : `${format.resolution || format.quality}`;
+
+  // ==================== STAGE 2-YTM: DEDICATED YOUTUBE MUSIC PREVIEW ====================
+  if (isYoutubeMusic) {
+    return (
+      <YouTubeMusicPreview
+        media={media}
+        format={format}
+        resolvedUrl={prepared?.resolvedUrl || ''}
+        previewProxyUrl={prepared?.previewProxyUrl || ''}
+        serverMode={serverMode}
+        errorMessage={errorMessage}
+        resolvingFormatKey={resolvingFormatKey || null}
+        onSelectFormat={(fmt) => {
+          setLocalDownloadTriggered(true);
+          onSelectNewUiFormat?.(fmt);
+        }}
+        onBackToHome={onBackToHome}
+        onRefreshPreviewUrl={onRefreshPreviewUrl}
+        nextUrlComposer={
+          showNextUrlComposer && onAnalyzeNextUrl ? (
+            <NextUrlComposerCard
+              onSubmitUrl={onAnalyzeNextUrl}
+              isAnalyzing={isAnalyzingNextUrl}
+              noticeText={directDownloadNotice}
+            />
+          ) : undefined
+        }
+      />
+    );
+  }
+
+  // ==================== STAGE 2-SPOTIFY: DEDICATED SPOTIFY PREVIEW (YT MUSIC LAYOUT, SPOTIFY THEME) ====================
+  if (isSpotify) {
+    return (
+      <SpotifyMusicPreview
+        media={media}
+        format={format}
+        resolvedUrl={prepared?.resolvedUrl || ''}
+        previewProxyUrl={prepared?.previewProxyUrl || ''}
+        serverMode={serverMode}
+        errorMessage={errorMessage}
+        resolvingFormatKey={resolvingFormatKey || null}
+        selectedSpotifyTrackId={selectedSpotifyTrackId}
+        spotifyPlayTrigger={spotifyPlayTrigger}
+        spotifyTrackStatuses={spotifyTrackStatuses}
+        onSelectSpotifyTrack={onSelectSpotifyTrack}
+        onDownloadSingleSpotifyTrack={(trk) => {
+          setLocalDownloadTriggered(true);
+          onDownloadSingleSpotifyTrack?.(trk);
+        }}
+        onDownloadAllSpotifyZip={onDownloadAllSpotifyZip ? () => onDownloadAllSpotifyZip() : undefined}
+        onSelectFormat={(fmt) => {
+          setLocalDownloadTriggered(true);
+          onSelectNewUiFormat?.(fmt);
+        }}
+        onBackToHome={onBackToHome}
+        nextUrlComposer={
+          showNextUrlComposer && onAnalyzeNextUrl ? (
+            <NextUrlComposerCard
+              onSubmitUrl={onAnalyzeNextUrl}
+              isAnalyzing={isAnalyzingNextUrl}
+              noticeText={directDownloadNotice}
+            />
+          ) : undefined
+        }
+      />
+    );
+  }
 
   // ==================== STAGE 2A: GENERAL PLATFORM PREVIEW (YOUTUBE, TIKTOK, IG, FB, X, PINTEREST, ETC.) ====================
   if (isGeneralNewLayout) {
@@ -3202,9 +3278,11 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
               const trackDur = activeSpotifyTrack?.duration || media.duration || 0;
               const baseAudio = media.formats.find((f) => f.type === 'audio') || format;
               [
-                { kbps: '320', note: 'Master Jernih' },
+                { kbps: '64', note: 'Paling Ringan · Hemat Kuota' },
+                { kbps: '128', note: 'Standar Cepat · Mobile' },
+                { kbps: '192', note: 'Seimbang · Jernih' },
                 { kbps: '256', note: 'Kualitas Tinggi' },
-                { kbps: '128', note: 'Ukuran Ringan' }
+                { kbps: '320', note: 'Master Terbaik · ID3 & Cover' }
               ].forEach(({ kbps, note }) => {
                 const estMb = trackDur > 0 ? `~ ${Math.max(0.2, +((trackDur * Number(kbps)) / 8 / 1024).toFixed(1))} MB` : '';
                 options.push({

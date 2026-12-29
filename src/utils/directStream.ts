@@ -1,7 +1,7 @@
 import type { MediaFormat, MediaMetadata } from '../types/index.ts';
 
 const PAGE_URL_PATTERNS: RegExp[] = [
-  /^https?:\/\/(?:www\.|m\.)?youtube\.com\/(?:watch|shorts|live|embed|playlist)/i,
+  /^https?:\/\/(?:www\.|m\.|music\.)?youtube\.com\/(?:watch|shorts|live|embed|playlist)/i,
   /^https?:\/\/youtu\.be\//i,
   /^https?:\/\/(?:www\.|vm\.|vt\.)?tiktok\.com\/(?:@|t\/|v\/|photo\/)?[^/?#]*$/i,
   /^https?:\/\/(?:www\.)?instagram\.com\/(?:p|reel|reels|tv|stories)\//i,
@@ -338,4 +338,67 @@ export function triggerNativeBrowserDownload(href: string, filename: string): vo
       link.remove();
     } catch {}
   }, 1500);
+}
+
+/**
+ * Detects whether a URL belongs to YouTube Music (music.youtube.com).
+ */
+export function isYouTubeMusicUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  return /^https?:\/\/(?:www\.)?music\.youtube\.com\//i.test(rawUrl.trim()) || /(?:^|\s|\/\/)music\.youtube\.com\//i.test(rawUrl.trim());
+}
+
+/**
+ * Parses a duration label like "3:45" or "1:02:15" into seconds safely.
+ */
+export function parseDurationString(text?: string | null): number {
+  if (!text || typeof text !== 'string') return 0;
+  const parts = text.trim().split(':').map((p) => Number(p.trim()));
+  if (parts.length < 2 || parts.length > 3 || parts.some((n) => !Number.isFinite(n) || n < 0)) {
+    return 0;
+  }
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return parts[0] * 3600 + parts[1] * 60 + parts[2];
+}
+
+/**
+ * Returns a strictly finite, positive duration in seconds from an HTMLMediaElement.
+ * Protects against Infinity / NaN reported on chunked or proxied streams.
+ */
+export function getFiniteMediaDuration(
+  el?: HTMLMediaElement | null,
+  fallbackSec = 0
+): number {
+  const safeFallback = Number.isFinite(fallbackSec) && fallbackSec > 0 ? fallbackSec : 0;
+  if (el) {
+    if (typeof el.duration === 'number' && Number.isFinite(el.duration) && el.duration > 0) {
+      return el.duration;
+    }
+    try {
+      if (el.seekable && el.seekable.length > 0) {
+        const end = el.seekable.end(el.seekable.length - 1);
+        if (typeof end === 'number' && Number.isFinite(end) && end > 0) {
+          return safeFallback > 0 ? Math.max(end, safeFallback) : end;
+        }
+      }
+    } catch {}
+  }
+  return safeFallback;
+}
+
+/**
+ * Formats seconds into M:SS or H:MM:SS, guaranteeing Infinity/NaN never appear.
+ */
+export function formatPlayerTime(seconds?: number | null): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) {
+    return '0:00';
+  }
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  }
+  return `${m}:${String(sec).padStart(2, '0')}`;
 }

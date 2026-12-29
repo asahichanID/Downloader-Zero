@@ -218,7 +218,7 @@ export const FloatingVideoPlayer: React.FC<FloatingVideoPlayerProps> = React.mem
                     clearStallTimer();
                     setIsBuffering(false);
                   }
-                  if (savedTimeRef.current > 0.5 && v.duration && savedTimeRef.current < v.duration - 0.5) {
+                  if (savedTimeRef.current > 0.5 && Number.isFinite(v.duration) && v.duration > 0 && savedTimeRef.current < v.duration - 0.5) {
                     try {
                       v.currentTime = savedTimeRef.current;
                     } catch {}

@@ -93,6 +93,11 @@ export function canonicalizeYouTubeUrl(url: string): string {
   return vid ? `https://www.youtube.com/watch?v=${vid}` : url.trim();
 }
 
+export function isYouTubeMusicUrl(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  return /(?:^|\/\/)music\.youtube\.com\//i.test(url.trim());
+}
+
 /**
  * Upgrades yt3.ggpht.com / lh3.googleusercontent.com community post image URLs
  * to original full lossless resolution without square crop.
@@ -1119,12 +1124,15 @@ export async function scrapeYouTubeServer2(rawUrl: string): Promise<MediaMetadat
   const durationFormatted =
     saveTubeFallbackInfo?.durationLabel || (finalDurationSec > 0 ? formatDuration(finalDurationSec) : '03:30');
 
+  const isYtMusic = isYouTubeMusicUrl(rawUrl);
+
   return {
     id: videoId,
-    url: canonicalUrl,
+    url: isYtMusic ? `https://music.youtube.com/watch?v=${videoId}` : canonicalUrl,
     platform: 'youtube',
-    title: resolvedTitle || 'YouTube Video',
-    author: pageMeta.author || cliptoOutcome?.author || 'YouTube Channel',
+    ...(isYtMusic ? { isYoutubeMusic: true } : {}),
+    title: resolvedTitle || (isYtMusic ? 'YouTube Music Track' : 'YouTube Video'),
+    author: pageMeta.author || cliptoOutcome?.author || (isYtMusic ? 'YouTube Music' : 'YouTube Channel'),
     authorUrl: pageMeta.authorUrl,
     thumbnail:
       pageMeta.thumbnail ||

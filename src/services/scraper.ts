@@ -8,7 +8,8 @@ import {
   resolveYouTubeServer2,
   scrapeYouTubePost,
   isYouTubePostUrl,
-  fetchYouTubePageEnrichment
+  fetchYouTubePageEnrichment,
+  isYouTubeMusicUrl
 } from './server2/youtube-s2.ts';
 import { buildMetadataSongHint } from './songHints.ts';
 import {
@@ -705,10 +706,13 @@ async function scrapeYouTube(url: string, apiKey?: string, serverMode: ServerMod
     });
   });
 
+  const isYtMusic = isYouTubeMusicUrl(target);
+
   return {
     id: videoId || `yt-${Date.now()}`,
     url: target,
     platform: 'youtube',
+    ...(isYtMusic ? { isYoutubeMusic: true } : {}),
     title,
     author,
     authorUrl,
@@ -1318,40 +1322,26 @@ async function scrapeSpotify(rawUrl: string, apiKey?: string, serverMode: Server
       ? fullDownloadUrl
       : trimmed;
 
-  formats.push({
-    id: 'sp-neo-mp3-320',
-    quality: '320 kbps (MP3 • Metadata & Cover Tertanam)',
-    resolution: '320 kbps',
-    type: 'audio',
-    extension: 'mp3',
-    url: directMp3Url,
-    isDirect: true,
-    filesize: estSizeMb(320),
-    note: `Audio MP3 Asli dengan ID3 Cover & Genre ${genre}`
-  });
+  const spotifyBitrates = [
+    { kbps: 64, quality: '64 kbps (MP3 Paling Ringan • Hemat Kuota)', note: 'Ukuran paling kecil & super cepat' },
+    { kbps: 128, quality: '128 kbps (Standar MP3 • Hemat Kuota)', note: 'Ukuran file ringan untuk mobile' },
+    { kbps: 192, quality: '192 kbps (MP3 Seimbang Jernih)', note: 'Kualitas & ukuran file seimbang' },
+    { kbps: 256, quality: '256 kbps (MP3 Kualitas Tinggi)', note: 'Bitrate tinggi 256 kbps jernih' },
+    { kbps: 320, quality: '320 kbps (MP3 • Metadata & Cover Tertanam)', note: `Audio MP3 Asli dengan ID3 Cover & Genre ${genre}` }
+  ];
 
-  formats.push({
-    id: 'sp-neo-mp3-256',
-    quality: '256 kbps (MP3 Kualitas Tinggi)',
-    resolution: '256 kbps',
-    type: 'audio',
-    extension: 'mp3',
-    url: directMp3Url,
-    isDirect: true,
-    filesize: estSizeMb(256),
-    note: 'Bitrate tinggi 256 kbps jernih'
-  });
-
-  formats.push({
-    id: 'sp-neo-mp3-128',
-    quality: '128 kbps (Standar MP3 • Hemat Kuota)',
-    resolution: '128 kbps',
-    type: 'audio',
-    extension: 'mp3',
-    url: directMp3Url,
-    isDirect: true,
-    filesize: estSizeMb(128),
-    note: 'Ukuran file lebih ringan'
+  spotifyBitrates.forEach(({ kbps, quality, note }) => {
+    formats.push({
+      id: `sp-neo-mp3-${kbps}`,
+      quality,
+      resolution: `${kbps} kbps`,
+      type: 'audio',
+      extension: 'mp3',
+      url: directMp3Url,
+      isDirect: true,
+      filesize: estSizeMb(kbps),
+      note
+    });
   });
 
   return {

@@ -243,6 +243,7 @@ export const UrlInputCard: React.FC<UrlInputCardProps> = React.memo(({
   const detectedQuickName = (() => {
     const u = url.trim().toLowerCase();
     if (!u) return '';
+    if (u.includes('music.youtube.com')) return 'YouTube Music';
     if (u.includes('youtube.com') || u.includes('youtu.be')) return 'YouTube';
     if (u.includes('tiktok.com')) return 'TikTok';
     if (u.includes('instagram.com') || u.includes('instagr.am')) return 'Instagram';

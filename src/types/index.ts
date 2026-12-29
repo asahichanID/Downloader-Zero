@@ -77,6 +77,7 @@ export interface MediaMetadata {
   id: string;
   url: string;
   platform: PlatformType;
+  isYoutubeMusic?: boolean;
   title: string;
   author: string;
   authorUrl?: string;

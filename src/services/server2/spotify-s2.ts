@@ -426,15 +426,37 @@ export async function scrapeSpotifyServer2(rawUrl: string): Promise<MediaMetadat
 
   const formats: MediaFormat[] = [
     {
-      id: 'sp-s2-mp3-320',
-      quality: '320 kbps (MP3 Lagu Penuh • ID3 & Cover)',
-      resolution: '320 kbps',
+      id: 'sp-s2-mp3-64',
+      quality: '64 kbps (MP3 Paling Ringan • Hemat Kuota)',
+      resolution: '64 kbps',
       type: 'audio',
       extension: 'mp3',
       url: fullDownloadTarget,
       isDirect: true,
-      filesize: estimateMb(320),
-      note: `Server 2 Tanpa API Key • Audio Penuh MP3 + Cover`
+      filesize: estimateMb(64),
+      note: 'Ukuran paling kecil & super cepat'
+    },
+    {
+      id: 'sp-s2-mp3-128',
+      quality: '128 kbps (MP3 Standar Cepat)',
+      resolution: '128 kbps',
+      type: 'audio',
+      extension: 'mp3',
+      url: fullDownloadTarget,
+      isDirect: true,
+      filesize: estimateMb(128),
+      note: 'Ukuran ringan, cocok untuk mobile'
+    },
+    {
+      id: 'sp-s2-mp3-192',
+      quality: '192 kbps (MP3 Seimbang Jernih)',
+      resolution: '192 kbps',
+      type: 'audio',
+      extension: 'mp3',
+      url: fullDownloadTarget,
+      isDirect: true,
+      filesize: estimateMb(192),
+      note: 'Kualitas & ukuran seimbang'
     },
     {
       id: 'sp-s2-mp3-256',
@@ -445,18 +467,18 @@ export async function scrapeSpotifyServer2(rawUrl: string): Promise<MediaMetadat
       url: fullDownloadTarget,
       isDirect: true,
       filesize: estimateMb(256),
-      note: 'Server 2 Tanpa API Key • Audio Penuh MP3'
+      note: 'Audio jernih kualitas tinggi'
     },
     {
-      id: 'sp-s2-mp3-128',
-      quality: '128 kbps (MP3 Standar • Hemat Kuota)',
-      resolution: '128 kbps',
+      id: 'sp-s2-mp3-320',
+      quality: '320 kbps (MP3 Lagu Penuh • Master & Cover)',
+      resolution: '320 kbps',
       type: 'audio',
       extension: 'mp3',
       url: fullDownloadTarget,
       isDirect: true,
-      filesize: estimateMb(128),
-      note: 'Ukuran file lebih ringan'
+      filesize: estimateMb(320),
+      note: 'Kualitas terbaik MP3 + ID3 & Cover'
     }
   ];
 
