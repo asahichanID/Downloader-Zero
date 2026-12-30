@@ -2114,7 +2114,7 @@ async function startServer() {
       const urlParamMatch = rawReqUrl.match(/(?:^|[?&])url=/);
       if (urlParamMatch && urlParamMatch.index !== undefined) {
         let extracted = rawReqUrl.slice(urlParamMatch.index + urlParamMatch[0].length);
-        const nextParamMatch = extracted.match(/&(?:filename|platform|sourceUrl|title|artist|album|genre|year|cover|apiKey|server|inline|bitrate|duration|audioUrl|res|original|prepare|ext|type|cb)=/);
+        const nextParamMatch = extracted.match(/&(?:filename|platform|sourceUrl|title|artist|album|genre|year|cover|apiKey|server|inline|bitrate|duration|audioUrl|res|original|prepare|ext|type|dlToken|cb)=/);
         if (nextParamMatch && nextParamMatch.index !== undefined) {
           extracted = extracted.slice(0, nextParamMatch.index);
         }
@@ -2142,15 +2142,59 @@ async function startServer() {
         }
       }
 
+      const isInline = req.query.inline === '1' || req.query.inline === 'true';
+      const isPrepareOnly = req.query.prepare === '1' || req.query.prepare === 'true';
+      const rawDlToken = typeof req.query.dlToken === 'string' ? req.query.dlToken.trim() : '';
+      const dlToken = /^[a-zA-Z0-9_-]{8,48}$/.test(rawDlToken) ? rawDlToken : '';
+      const forwardedProto = String(req.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+      const isHttpsReq = forwardedProto === 'https' || Boolean((req.socket as any)?.encrypted);
+      const setDownloadTokenCookie = (statusValue: string) => {
+        if (!dlToken || isInline || isPrepareOnly || res.headersSent) return;
+        const safeVal = encodeURIComponent(String(statusValue || '').replace(/[\r\n;]+/g, ' ').slice(0, 120));
+        const attrs = isHttpsReq
+          ? 'Path=/; Max-Age=120; SameSite=None; Secure; Partitioned'
+          : 'Path=/; Max-Age=120; SameSite=Lax';
+        const cookieStr = `dz_dl_${dlToken}=${safeVal}; ${attrs}`;
+        const existing = res.getHeader('Set-Cookie');
+        if (Array.isArray(existing)) {
+          res.setHeader('Set-Cookie', [...existing, cookieStr]);
+        } else if (typeof existing === 'string' && existing) {
+          res.setHeader('Set-Cookie', [existing, cookieStr]);
+        } else {
+          res.setHeader('Set-Cookie', cookieStr);
+        }
+      };
+      const secFetchDest = String(req.headers?.['sec-fetch-dest'] || '').toLowerCase();
+      const isBrowserDownloadNavigation =
+        !isInline &&
+        !isPrepareOnly &&
+        (Boolean(dlToken) ||
+          secFetchDest === 'document' ||
+          secFetchDest === 'iframe' ||
+          String(req.headers?.['sec-fetch-mode'] || '').toLowerCase() === 'navigate' ||
+          String(req.headers?.accept || '').toLowerCase().includes('text/html'));
+      const sendProxyError = (status: number, message: string) => {
+        if (res.headersSent) return;
+        setDownloadTokenCookie(`err:${message}`);
+        if (isBrowserDownloadNavigation) {
+          res.status(status);
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.setHeader('Content-Disposition', 'inline');
+          res.send(message);
+          return;
+        }
+        res.status(status).json({ success: false, error: message });
+      };
+
       // SSRF & Malicious Target Verification
       if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
-        res.status(400).json({ success: false, error: 'Target URL tidak valid.' });
+        sendProxyError(400, 'Target URL tidak valid.');
         return;
       }
 
       const targetSafety = isSafePublicUrl(targetUrl);
       if (!targetSafety.safe) {
-        res.status(400).json({ success: false, error: targetSafety.reason || 'Target URL tidak diizinkan oleh sistem keamanan.' });
+        sendProxyError(400, targetSafety.reason || 'Target URL tidak diizinkan oleh sistem keamanan.');
         return;
       }
 
@@ -2174,20 +2218,16 @@ async function startServer() {
 
       const rawFilename = (req.query.filename as string) || 'DownloaderZero_Media.mp4';
       if (isDangerousFileExtension(rawFilename)) {
-        res.status(403).json({
-          success: false,
-          error: 'Berkas diblokir: jenis file eksekutabel atau skrip berisiko tidak diizinkan.'
-        });
+        sendProxyError(403, 'Berkas diblokir: jenis file eksekutabel atau skrip berisiko tidak diizinkan.');
         return;
       }
       const sanitizedFilename = sanitizeFilename(rawFilename, 'DownloaderZero_Media.mp4');
       const platform = ((req.query.platform as string) || '').toLowerCase();
       const sourceUrl = (req.query.sourceUrl as string) || '';
-      const isInline = req.query.inline === '1' || req.query.inline === 'true';
       const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
 
       if (sourceUrl && !isSafePublicUrl(sourceUrl).safe) {
-        res.status(400).json({ success: false, error: 'Source URL tidak valid atau diblokir.' });
+        sendProxyError(400, 'Source URL tidak valid atau diblokir.');
         return;
       }
 
@@ -2199,7 +2239,7 @@ async function startServer() {
       }
       if (audioUrl) {
         if (!/^https?:\/\//i.test(audioUrl) || !isSafePublicUrl(audioUrl).safe) {
-          res.status(400).json({ success: false, error: 'Audio URL tidak valid atau diblokir.' });
+          sendProxyError(400, 'Audio URL tidak valid atau diblokir.');
           return;
         }
       }
@@ -2315,7 +2355,7 @@ async function startServer() {
           }
 
           if (!resolvedOk || directAudioUrl.includes('spotify.com') || directAudioUrl.includes('spotify.link')) {
-            res.status(502).json({ success: false, error: 'Gagal menyelesaikan tautan lagu penuh Spotify dari server sumber.' });
+            sendProxyError(502, 'Gagal menyelesaikan tautan lagu penuh Spotify dari server sumber.');
             return;
           }
         }
@@ -2408,7 +2448,7 @@ async function startServer() {
         }
 
         if (!fetchedAudio.ok || !fetchedAudio.buffer) {
-          res.status(fetchedAudio.status || 502).json({ success: false, error: fetchedAudio.errMsg || 'Gagal mengunduh audio Spotify dari server sumber.' });
+          sendProxyError(fetchedAudio.status || 502, fetchedAudio.errMsg || 'Gagal mengunduh audio Spotify dari server sumber.');
           return;
         }
 
@@ -2421,7 +2461,7 @@ async function startServer() {
             rawAudioBuffer = await ensureMp3TargetBitrate(rawAudioBuffer, targetSpotifyBitrate);
           } catch (encErr: any) {
             console.error('[Spotify Download] MP3 bitrate transcode failed:', encErr?.message || encErr);
-            res.status(502).json({ success: false, error: `Gagal mengonversi audio Spotify ke ${targetSpotifyBitrate} CBR.` });
+            sendProxyError(502, `Gagal mengonversi audio Spotify ke ${targetSpotifyBitrate} CBR.`);
             return;
           }
         }
@@ -2496,6 +2536,7 @@ async function startServer() {
         res.setHeader('X-Process-Id', processKey);
         res.setHeader('X-Cache-Lifetime', '15s');
         res.setHeader('X-Audio-Bitrate', isInline ? 'preview' : targetSpotifyBitrate);
+        if (!isInline) setDownloadTokenCookie('ok');
 
         if (rangeHeader) {
           const totalLen = finalMp3Buffer.length;
@@ -2557,6 +2598,7 @@ async function startServer() {
         res.setHeader('Cache-Control', isInline ? 'private, max-age=300' : 'no-store, no-cache, must-revalidate, private');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('X-Audio-Bitrate', resolvedTargetBitrate);
+        if (!isInline) setDownloadTokenCookie('ok');
 
         if (rangeHeader) {
           const totalLen = mp3Buffer.length;
@@ -2596,7 +2638,6 @@ async function startServer() {
         rawOriginalParam === 'true' ||
         rawResParam.toLowerCase() === 'original';
       const rawResHint = `${rawResParam} ${sanitizedFilename}`.toLowerCase();
-      const isPrepareOnly = req.query.prepare === '1' || req.query.prepare === 'true';
       const explicitTargetShortSide = parseTargetShortSide(rawResParam);
       const isYoutubeNativeStream = (u: string = targetUrl) =>
         platform === 'youtube' ||
@@ -2623,6 +2664,7 @@ async function startServer() {
         if (resolvedShortSide) {
           res.setHeader('X-Resolved-Resolution', `${resolvedShortSide}p`);
         }
+        if (!isInline) setDownloadTokenCookie('ok');
 
         if (rangeHeader) {
           const totalLen = mp4Buffer.length;
@@ -2941,10 +2983,7 @@ async function startServer() {
             muxedMp4 = await pendingMux;
           } catch (muxErr: any) {
             const status = typeof muxErr?.statusCode === 'number' ? muxErr.statusCode : 502;
-            res.status(status).json({
-              success: false,
-              error: muxErr?.message || 'Gagal memproses video ke resolusi yang dipilih.'
-            });
+            sendProxyError(status, muxErr?.message || 'Gagal memproses video ke resolusi yang dipilih.');
             return;
           }
         }
@@ -3070,7 +3109,7 @@ async function startServer() {
         }
 
         if (!probeResult.ok) {
-          res.status(502).json({ success: false, error: 'Gagal memverifikasi tautan media dari server sumber.' });
+          sendProxyError(502, 'Gagal memverifikasi tautan media dari server sumber.');
           return;
         }
 
@@ -3252,24 +3291,6 @@ async function startServer() {
         return;
       }
 
-      const isBrowserDownloadNavigation =
-        !isInline &&
-        !isPrepareOnly &&
-        (String(req.headers?.['sec-fetch-dest'] || '').toLowerCase() === 'document' ||
-          String(req.headers?.['sec-fetch-mode'] || '').toLowerCase() === 'navigate' ||
-          String(req.headers?.accept || '').toLowerCase().includes('text/html'));
-
-      const sendProxyError = (status: number, message: string) => {
-        if (isBrowserDownloadNavigation) {
-          res.status(status);
-          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-          res.setHeader('Content-Disposition', 'inline');
-          res.send(message);
-          return;
-        }
-        res.status(status).json({ success: false, error: message });
-      };
-
       if (!response || !response.ok || !response.body) {
         console.warn(`[proxy-download] Upstream exhausted for host=${getHostKey(targetUrl)} status=${lastStatus} err=${lastErrMsg}`);
         sendProxyError(lastStatus || 502, 'Gagal mengunduh berkas dari tautan sumber.');
@@ -3344,19 +3365,13 @@ async function startServer() {
       // Anti-malware MIME & binary signature inspection before relaying any bytes to the client
       if (isDangerousContentType(rawContentType)) {
         try { await reader.cancel(); } catch {}
-        res.status(403).json({
-          success: false,
-          error: 'Berkas diblokir: tipe konten eksekutabel atau skrip berbahaya tidak diizinkan.'
-        });
+        sendProxyError(403, 'Berkas diblokir: tipe konten eksekutabel atau skrip berbahaya tidak diizinkan.');
         return;
       }
       const sigCheck = detectMalwareSignature(firstChunk, sanitizedFilename);
       if (sigCheck.blocked) {
         try { await reader.cancel(); } catch {}
-        res.status(403).json({
-          success: false,
-          error: sigCheck.reason || 'Berkas diblokir oleh sistem perlindungan keamanan.'
-        });
+        sendProxyError(403, sigCheck.reason || 'Berkas diblokir oleh sistem perlindungan keamanan.');
         return;
       }
 
@@ -3442,7 +3457,7 @@ async function startServer() {
 
         const segUrls = extractMediaSegmentUrls(m3u8Text, playlistBaseUrl);
         if (segUrls.length === 0) {
-          res.status(502).json({ success: false, error: 'Gagal memproses daftar segmen stream HLS.' });
+          sendProxyError(502, 'Gagal memproses daftar segmen stream HLS.');
           return;
         }
 
@@ -3479,7 +3494,7 @@ async function startServer() {
 
         if (clientAborted) return;
         if (segFetchFailed || segBuffers.some((b) => !b || b.length === 0)) {
-          res.status(502).json({ success: false, error: 'Gagal mengunduh segmen video dari tautan sumber.' });
+          sendProxyError(502, 'Gagal mengunduh segmen video dari tautan sumber.');
           return;
         }
 
@@ -3558,10 +3573,7 @@ async function startServer() {
             sendMp3BufferResponse(hlsMp3);
             return;
           } catch (hlsMp3Err: any) {
-            res.status(422).json({
-              success: false,
-              error: hlsMp3Err?.message || 'Gagal mengekstrak audio MP3 dari stream HLS.'
-            });
+            sendProxyError(422, hlsMp3Err?.message || 'Gagal mengekstrak audio MP3 dari stream HLS.');
             return;
           }
         }
@@ -3573,10 +3585,7 @@ async function startServer() {
           return;
         } catch (hlsErr: any) {
           console.warn('[proxy-download] HLS remux error:', hlsErr?.message || hlsErr);
-          res.status(502).json({
-            success: false,
-            error: hlsErr?.message || 'Gagal mengonversi stream video ke MP4.'
-          });
+          sendProxyError(502, hlsErr?.message || 'Gagal mengonversi stream video ke MP4.');
           return;
         }
       }
@@ -3627,10 +3636,7 @@ async function startServer() {
             }, 90000);
           } catch (ffErr: any) {
             console.warn('[proxy-download] MP3 transcode notice:', ffErr?.message || ffErr);
-            res.status(422).json({
-              success: false,
-              error: 'Media ini tidak memiliki trek audio yang dapat dikonversi ke MP3.'
-            });
+            sendProxyError(422, 'Media ini tidak memiliki trek audio yang dapat dikonversi ke MP3.');
             return;
           }
         } else {
@@ -3788,10 +3794,7 @@ async function startServer() {
       if (canNormalizeMp4) {
         if (upstreamLenNum > MAX_VIDEO_NORMALIZE_BYTES) {
           try { await reader.cancel(); } catch {}
-          res.status(413).json({
-            success: false,
-            error: 'Ukuran video sumber melebihi batas konversi resolusi server. Silakan pilih opsi "Original" untuk unduhan langsung.'
-          });
+          sendProxyError(413, 'Ukuran video sumber melebihi batas konversi resolusi server. Silakan pilih opsi "Original" untuk unduhan langsung.');
           return;
         }
 
@@ -3828,10 +3831,7 @@ async function startServer() {
 
           if (exceededLimit) {
             try { await reader.cancel(); } catch {}
-            res.status(413).json({
-              success: false,
-              error: 'Ukuran video sumber melebihi batas konversi resolusi server. Silakan pilih opsi "Original" untuk unduhan langsung.'
-            });
+            sendProxyError(413, 'Ukuran video sumber melebihi batas konversi resolusi server. Silakan pilih opsi "Original" untuk unduhan langsung.');
             return;
           }
 
@@ -3851,10 +3851,7 @@ async function startServer() {
             normalizedBuffer = await pendingNorm;
           } catch (normErr: any) {
             console.warn('[proxy-download] MP4 compatibility normalization error:', normErr?.message || normErr);
-            res.status(502).json({
-              success: false,
-              error: normErr?.message || `Gagal memproses video ke resolusi ${targetShortSide || 'Original'}. Silakan coba kembali.`
-            });
+            sendProxyError(502, normErr?.message || `Gagal memproses video ke resolusi ${targetShortSide || 'Original'}. Silakan coba kembali.`);
             return;
           }
           sendMp4BufferResponse(normalizedBuffer, targetShortSide);
@@ -3924,6 +3921,7 @@ async function startServer() {
       res.setHeader('X-Accel-Buffering', 'no');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('X-Download-Options', 'noopen');
+      if (!isInline) setDownloadTokenCookie('ok');
       res.flushHeaders?.();
 
       const waitForDrain = () =>
@@ -3998,7 +3996,21 @@ async function startServer() {
       if (err?.name === 'AbortError') return;
       console.error('Proxy download stream error:', err);
       if (!res.headersSent) {
-        res.status(500).json({ success: false, error: `Download gagal: ${err.message}` });
+        const msg = `Download gagal: ${err.message}`;
+        const rawTok = typeof req.query?.dlToken === 'string' ? req.query.dlToken.trim() : '';
+        if (/^[a-zA-Z0-9_-]{8,48}$/.test(rawTok) && req.query?.inline !== '1' && req.query?.inline !== 'true') {
+          const proto = String(req.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+          const isSec = proto === 'https' || Boolean((req.socket as any)?.encrypted);
+          const attrs = isSec ? 'Path=/; Max-Age=120; SameSite=None; Secure; Partitioned' : 'Path=/; Max-Age=120; SameSite=Lax';
+          const safeVal = encodeURIComponent(`err:${msg}`.replace(/[\r\n;]+/g, ' ').slice(0, 120));
+          res.setHeader('Set-Cookie', `dz_dl_${rawTok}=${safeVal}; ${attrs}`);
+          res.status(500);
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.setHeader('Content-Disposition', 'inline');
+          res.send(msg);
+          return;
+        }
+        res.status(500).json({ success: false, error: msg });
       }
     }
   });

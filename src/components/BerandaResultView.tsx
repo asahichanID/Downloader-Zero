@@ -89,6 +89,7 @@ interface BerandaResultViewProps {
   onResolveYoutubeMusicVideoUrl?: () => Promise<string | null>;
   hasTriggeredDownload?: boolean;
   directDownloadNotice?: string | null;
+  directDownloadState?: 'idle' | 'pending' | 'confirmed' | 'timeout';
   resolvingFormatKey?: string | null;
   onAnalyzeNextUrl?: (nextUrl: string) => void;
   isAnalyzingNextUrl?: boolean;
@@ -476,12 +477,18 @@ interface NextUrlComposerCardProps {
   onSubmitUrl: (url: string) => void;
   isAnalyzing?: boolean;
   noticeText?: string | null;
+  noticeState?: 'idle' | 'pending' | 'confirmed' | 'timeout';
+  downloadHref?: string | null;
+  downloadFilename?: string | null;
 }
 
 const NextUrlComposerCard: React.FC<NextUrlComposerCardProps> = React.memo(({
   onSubmitUrl,
   isAnalyzing = false,
-  noticeText = null
+  noticeText = null,
+  noticeState = 'idle',
+  downloadHref = null,
+  downloadFilename = null
 }) => {
   const [nextUrl, setNextUrl] = useState<string>('');
   const [localError, setLocalError] = useState<string | null>(null);
@@ -535,9 +542,41 @@ const NextUrlComposerCard: React.FC<NextUrlComposerCardProps> = React.memo(({
   return (
     <div className="w-full space-y-2 dz-animate-enter-fast">
       {noticeText && (
-        <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-          <span className="truncate font-medium">{noticeText}</span>
+        <div
+          className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2.5 ${
+            noticeState === 'pending'
+              ? 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900/60 text-blue-700 dark:text-blue-300'
+              : noticeState === 'timeout'
+                ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900/60 text-amber-800 dark:text-amber-200'
+                : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900/60 text-emerald-700 dark:text-emerald-300'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {noticeState === 'pending' ? (
+              <Loader2 className="w-4 h-4 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />
+            ) : noticeState === 'timeout' ? (
+              <AlertCircle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            )}
+            <span className="truncate font-medium">{noticeText}</span>
+          </div>
+          {downloadHref && (
+            <a
+              href={downloadHref}
+              download={downloadFilename || undefined}
+              className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition-colors ${
+                noticeState === 'timeout'
+                  ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                  : noticeState === 'pending'
+                    ? 'bg-blue-600/10 hover:bg-blue-600/20 text-blue-700 dark:text-blue-300'
+                    : 'bg-emerald-600/10 hover:bg-emerald-600/20 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              <Download className="w-3 h-3 shrink-0" />
+              <span>Unduh manual</span>
+            </a>
+          )}
         </div>
       )}
 
@@ -667,6 +706,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   onResolveYoutubeMusicVideoUrl,
   hasTriggeredDownload = false,
   directDownloadNotice = null,
+  directDownloadState = 'idle',
   resolvingFormatKey = null,
   onAnalyzeNextUrl,
   isAnalyzingNextUrl = false,
@@ -1528,6 +1568,9 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
               onSubmitUrl={onAnalyzeNextUrl}
               isAnalyzing={isAnalyzingNextUrl}
               noticeText={directDownloadNotice}
+              noticeState={directDownloadState}
+              downloadHref={chromeDownloadHref}
+              downloadFilename={chromeDownloadFilename}
             />
           ) : undefined
         }
@@ -1566,6 +1609,9 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
               onSubmitUrl={onAnalyzeNextUrl}
               isAnalyzing={isAnalyzingNextUrl}
               noticeText={directDownloadNotice}
+              noticeState={directDownloadState}
+              downloadHref={chromeDownloadHref}
+              downloadFilename={chromeDownloadFilename}
             />
           ) : undefined
         }
@@ -2184,6 +2230,9 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                 onSubmitUrl={onAnalyzeNextUrl}
                 isAnalyzing={isAnalyzingNextUrl}
                 noticeText={directDownloadNotice}
+                noticeState={directDownloadState}
+                downloadHref={chromeDownloadHref}
+                downloadFilename={chromeDownloadFilename}
               />
             )}
 
@@ -2811,6 +2860,9 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
             onSubmitUrl={onAnalyzeNextUrl}
             isAnalyzing={isAnalyzingNextUrl}
             noticeText={directDownloadNotice}
+            noticeState={directDownloadState}
+            downloadHref={chromeDownloadHref}
+            downloadFilename={chromeDownloadFilename}
           />
         )}
       </div>

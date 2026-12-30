@@ -326,25 +326,119 @@ export function canTriggerDirectCdnAttachment(rawUrl?: string | null): boolean {
 }
 
 /**
+ * Generates a URL- and cookie-safe token matching /^[a-zA-Z0-9_-]{8,48}$/
+ * so /api/proxy-download can confirm a real binary attachment response.
+ */
+export function createDownloadToken(): string {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  let out = '';
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(18);
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length; i += 1) {
+      out += alphabet[bytes[i] % alphabet.length];
+    }
+    return out;
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/**
+ * Reads the server-issued confirmation cookie for a specific download token.
+ */
+export function readDownloadTokenCookie(token: string): string | null {
+  if (typeof document === 'undefined' || !token) return null;
+  const target = `dz_dl_${token}=`;
+  const parts = (document.cookie || '').split(';');
+  for (let i = 0; i < parts.length; i += 1) {
+    const item = parts[i].trim();
+    if (item.startsWith(target)) {
+      const rawVal = item.slice(target.length);
+      try {
+        return decodeURIComponent(rawVal);
+      } catch {
+        return rawVal;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Removes a consumed download confirmation cookie from the browser jar.
+ */
+export function clearDownloadTokenCookie(token: string): void {
+  if (typeof document === 'undefined' || !token) return;
+  try {
+    document.cookie = `dz_dl_${token}=; Path=/; Max-Age=0; SameSite=Lax`;
+    if (typeof window !== 'undefined' && window.location?.protocol === 'https:') {
+      document.cookie = `dz_dl_${token}=; Path=/; Max-Age=0; SameSite=None; Secure; Partitioned`;
+    }
+  } catch {}
+}
+
+/**
  * Hands a download URL straight to Chrome / the browser's native download manager
  * without buffering bytes into JavaScript memory or navigating away from the app.
+ * Uses a hidden same-origin iframe on non-iOS browsers so downloads still trigger
+ * reliably after async format resolution (when transient user activation expires)
+ * and inside embedded preview iframes, without rel="noopener noreferrer" issues.
  */
 export function triggerNativeBrowserDownload(href: string, filename: string): void {
   if (typeof document === 'undefined' || !href) return;
+
+  const isSameOriginProxy = (() => {
+    if (href.startsWith('/api/proxy-download')) return true;
+    try {
+      if (typeof window !== 'undefined' && window.location?.origin) {
+        const parsed = new URL(href, window.location.origin);
+        return parsed.origin === window.location.origin && parsed.pathname.startsWith('/api/proxy-download');
+      }
+    } catch {}
+    return false;
+  })();
+
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isIos =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+  if (isSameOriginProxy && !isIos) {
+    try {
+      const iframe = document.createElement('iframe');
+      iframe.setAttribute('aria-hidden', 'true');
+      iframe.setAttribute('tabindex', '-1');
+      iframe.style.position = 'fixed';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      iframe.style.opacity = '0';
+      iframe.style.visibility = 'hidden';
+      iframe.style.pointerEvents = 'none';
+      document.body.appendChild(iframe);
+      iframe.src = href;
+      window.setTimeout(() => {
+        try {
+          iframe.remove();
+        } catch {}
+      }, 65000);
+      return;
+    } catch {}
+  }
+
   const link = document.createElement('a');
   link.style.display = 'none';
   link.href = href;
   if (filename) {
     link.download = filename;
   }
-  link.rel = 'noopener noreferrer';
   document.body.appendChild(link);
   link.click();
   window.setTimeout(() => {
     try {
       link.remove();
     } catch {}
-  }, 1500);
+  }, 15000);
 }
 
 /**

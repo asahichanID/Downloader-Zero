@@ -66,7 +66,9 @@ import {
 } from './services/notifications.ts';
 import { ensureFaststartMp4Blob } from './utils/mp4Compat.ts';
 import {
-  canTriggerDirectCdnAttachment,
+  createDownloadToken,
+  readDownloadTokenCookie,
+  clearDownloadTokenCookie,
   triggerNativeBrowserDownload,
   isYouTubeMusicUrl
 } from './utils/directStream.ts';
@@ -176,7 +178,18 @@ export default function App() {
   const [chromeDownloadFilename, setChromeDownloadFilename] = useState<string | null>(null);
   const [hasTriggeredDownload, setHasTriggeredDownload] = useState<boolean>(false);
   const [directDownloadNotice, setDirectDownloadNotice] = useState<string | null>(null);
+  const [directDownloadState, setDirectDownloadState] = useState<'idle' | 'pending' | 'confirmed' | 'timeout'>('idle');
   const [resolvingFormatKey, setResolvingFormatKey] = useState<string | null>(null);
+  const downloadPollTimersRef = useRef<Set<number>>(new Set());
+  const activeDownloadTokenRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const timers = downloadPollTimersRef.current;
+    return () => {
+      timers.forEach((id) => window.clearInterval(id));
+      timers.clear();
+    };
+  }, []);
   const [selectedTeraboxFileIds, setSelectedTeraboxFileIds] = useState<string[]>(() => initialSnap?.selectedTeraboxFileIds || []);
   const [selectedSpotifyTrackId, setSelectedSpotifyTrackId] = useState<string | null>(() => initialSnap?.selectedSpotifyTrackId ?? null);
   const [spotifyPlayTrigger, setSpotifyPlayTrigger] = useState<number>(0);
@@ -1506,11 +1519,15 @@ export default function App() {
     setChromeDownloadFilename(null);
     setHasTriggeredDownload(false);
     setDirectDownloadNotice(null);
+    setDirectDownloadState('idle');
     setResolvingFormatKey(null);
+    activeDownloadTokenRef.current = null;
   }, []);
 
   // Immediately hand a single file download off to Chrome/browser's native Download Manager
   // without buffering bytes in JS memory or leaving the Preview screen.
+  // Only records 'berhasil' in local & admin history after /api/proxy-download confirms
+  // a real binary attachment response via the dlToken cookie.
   const dispatchBrowserFileDownload = ({
     media,
     targetFormat,
@@ -1519,7 +1536,8 @@ export default function App() {
     trackOverride,
     ext,
     filesizeLabel,
-    noticeLabel
+    noticeLabel,
+    onResult
   }: {
     media: MediaMetadata;
     targetFormat: MediaFormat;
@@ -1529,28 +1547,20 @@ export default function App() {
     ext: string;
     filesizeLabel?: string;
     noticeLabel?: string;
+    onResult?: (ok: boolean, errorText?: string) => void;
   }) => {
-    const canGoDirectCdn =
-      canTriggerDirectCdnAttachment(resolvedUrl) &&
-      !targetFormat.dashAudioUrl &&
-      targetFormat.type !== 'audio' &&
-      media.platform !== 'spotify';
+    const dlToken = createDownloadToken();
+    const baseProxyHref = buildProxyHref(resolvedUrl, filename, media, false, trackOverride, targetFormat);
+    const downloadHref = `${baseProxyHref}&dlToken=${encodeURIComponent(dlToken)}`;
+    const displayRes = targetFormat.resolution || ext.toUpperCase();
 
-    const downloadHref = canGoDirectCdn
-      ? resolvedUrl.trim()
-      : buildProxyHref(resolvedUrl, filename, media, false, trackOverride, targetFormat);
-
+    activeDownloadTokenRef.current = dlToken;
     setChromeDownloadHref(downloadHref);
     setChromeDownloadFilename(filename);
     setHasTriggeredDownload(true);
-    setDirectDownloadNotice(
-      noticeLabel || `Unduhan dimulai di browser (${targetFormat.resolution || ext.toUpperCase()})`
-    );
+    setDirectDownloadState('pending');
+    setDirectDownloadNotice(`Menyiapkan unduhan di browser (${displayRes})...`);
 
-    // Trigger native browser download synchronously (stays right on Preview)
-    triggerNativeBrowserDownload(downloadHref, filename);
-
-    // Persist lightweight history entry & analytics asynchronously (zero blob buffering)
     const effectiveTitle = trackOverride?.title || media.title || 'Media DownloaderZero';
     const effectiveAuthor = trackOverride?.artist || media.author || media.platform;
     const effectiveThumb =
@@ -1560,37 +1570,101 @@ export default function App() {
     const effectiveDuration = trackOverride?.duration || media.duration || 0;
     const effectiveDurationFmt = trackOverride?.durationFormatted || media.durationFormatted || formatDuration(effectiveDuration);
 
-    void saveDownloadedMedia({
-      sourceUrl: media.url,
-      platform: media.platform,
-      title: effectiveTitle,
-      author: effectiveAuthor,
-      artist: effectiveAuthor,
-      album: trackOverride?.album || media.album,
-      thumbnail: effectiveThumb,
-      duration: effectiveDuration,
-      durationFormatted: effectiveDurationFmt,
-      quality: targetFormat.quality || targetFormat.resolution || 'Original',
-      resolution: targetFormat.resolution || ext.toUpperCase(),
-      mediaType: targetFormat.type,
-      extension: ext as any,
-      filename,
-      filesize: filesizeLabel || targetFormat.filesize || 'Browser Download',
-      filesizeBytes: targetFormat.filesizeBytes || 0,
-      downloadUrl: resolvedUrl,
-      songInfo: media.songInfo
-    })
-      .then(() => loadHistory())
-      .catch(() => {});
+    // Clear any stale cookie for this token before triggering
+    clearDownloadTokenCookie(dlToken);
 
-    void logDownloadActivity({
-      platform: media.platform,
-      url: media.url,
-      resolution: targetFormat.resolution || targetFormat.quality || ext.toUpperCase(),
-      status: 'berhasil',
-      mediaType: targetFormat.type,
-      title: effectiveTitle
-    });
+    // Trigger native browser download (stays right on Preview, no JS blob buffering)
+    triggerNativeBrowserDownload(downloadHref, filename);
+
+    // Poll confirmation cookie emitted by /api/proxy-download right before sending real binary bytes
+    const startedAt = Date.now();
+    const maxWaitMs = 45000;
+    const intervalId = window.setInterval(() => {
+      const cookieVal = readDownloadTokenCookie(dlToken);
+      if (cookieVal !== null) {
+        window.clearInterval(intervalId);
+        downloadPollTimersRef.current.delete(intervalId);
+        clearDownloadTokenCookie(dlToken);
+
+        if (cookieVal === 'ok') {
+          if (activeDownloadTokenRef.current === dlToken) {
+            setDirectDownloadState('confirmed');
+            setDirectDownloadNotice(
+              noticeLabel || `Unduhan dimulai di browser (${displayRes})`
+            );
+          }
+
+          void saveDownloadedMedia({
+            sourceUrl: media.url,
+            platform: media.platform,
+            title: effectiveTitle,
+            author: effectiveAuthor,
+            artist: effectiveAuthor,
+            album: trackOverride?.album || media.album,
+            thumbnail: effectiveThumb,
+            duration: effectiveDuration,
+            durationFormatted: effectiveDurationFmt,
+            quality: targetFormat.quality || targetFormat.resolution || 'Original',
+            resolution: targetFormat.resolution || ext.toUpperCase(),
+            mediaType: targetFormat.type,
+            extension: ext as any,
+            filename,
+            filesize: filesizeLabel || targetFormat.filesize || 'Browser Download',
+            filesizeBytes: targetFormat.filesizeBytes || 0,
+            downloadUrl: resolvedUrl,
+            songInfo: media.songInfo
+          })
+            .then(() => loadHistory())
+            .catch(() => {});
+
+          void logDownloadActivity({
+            platform: media.platform,
+            url: media.url,
+            resolution: targetFormat.resolution || targetFormat.quality || ext.toUpperCase(),
+            status: 'berhasil',
+            mediaType: targetFormat.type,
+            title: effectiveTitle
+          });
+
+          onResult?.(true);
+          return;
+        }
+
+        const errMsg = cookieVal.startsWith('err:')
+          ? cookieVal.slice(4).trim() || 'Gagal mengunduh berkas dari server sumber.'
+          : 'Gagal mengunduh berkas dari server sumber.';
+
+        if (activeDownloadTokenRef.current === dlToken) {
+          setDirectDownloadNotice(null);
+          setDirectDownloadState('idle');
+          setErrorMessage(errMsg);
+        }
+
+        void logDownloadActivity({
+          platform: media.platform,
+          url: media.url,
+          resolution: targetFormat.resolution || targetFormat.quality || ext.toUpperCase(),
+          status: 'gagal',
+          mediaType: targetFormat.type,
+          title: effectiveTitle
+        });
+
+        onResult?.(false, errMsg);
+        return;
+      }
+
+      if (Date.now() - startedAt >= maxWaitMs) {
+        window.clearInterval(intervalId);
+        downloadPollTimersRef.current.delete(intervalId);
+        if (activeDownloadTokenRef.current === dlToken) {
+          setDirectDownloadState('timeout');
+          setDirectDownloadNotice('Jika unduhan belum muncul otomatis, ketuk "Unduh manual".');
+        }
+        onResult?.(false, 'Konfirmasi unduhan belum diterima dari browser.');
+      }
+    }, 250);
+
+    downloadPollTimersRef.current.add(intervalId);
   };
 
   // Re-resolve a fresh direct CDN URL (tiny JSON response only, zero video bytes proxied)
@@ -2672,7 +2746,7 @@ export default function App() {
         isDirect: true
       };
       setErrorMessage(null);
-      setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'done' }));
+      setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'downloading' }));
       dispatchBrowserFileDownload({
         media,
         targetFormat: tbFormat,
@@ -2680,7 +2754,10 @@ export default function App() {
         filename,
         ext: tbFile.extension || 'mp4',
         filesizeLabel: tbFile.size || 'Original',
-        noticeLabel: `Unduhan "${tbFile.filename}" dimulai di browser`
+        noticeLabel: `Unduhan "${tbFile.filename}" dimulai di browser`,
+        onResult: (ok) => {
+          setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: ok ? 'done' : 'error' }));
+        }
       });
       return;
     }
@@ -2861,7 +2938,7 @@ export default function App() {
       isDirect: true
     };
     setErrorMessage(null);
-    setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'done' }));
+    setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'downloading' }));
     dispatchBrowserFileDownload({
       media,
       targetFormat: tbFormat,
@@ -2869,7 +2946,10 @@ export default function App() {
       filename,
       ext: tbFile.extension || 'mp4',
       filesizeLabel: tbFile.size || 'Original',
-      noticeLabel: `Unduhan "${tbFile.filename}" dimulai di browser`
+      noticeLabel: `Unduhan "${tbFile.filename}" dimulai di browser`,
+      onResult: (ok) => {
+        setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: ok ? 'done' : 'error' }));
+      }
     });
   };
 
@@ -2905,7 +2985,6 @@ export default function App() {
     const formatKey = targetFormat.id || targetFormat.resolution || targetFormat.quality;
 
     setErrorMessage(null);
-    setHasTriggeredDownload(true);
 
     try {
       let resolvedFormat: MediaFormat = targetFormat;
@@ -3020,7 +3099,7 @@ export default function App() {
     const filename = `DownloaderZero_${safeTitle}_${activeKbps}kbps.mp3`;
 
     setErrorMessage(null);
-    setSpotifyTrackStatuses((prev) => ({ ...prev, [track.id]: 'done' }));
+    setSpotifyTrackStatuses((prev) => ({ ...prev, [track.id]: 'downloading' }));
     dispatchBrowserFileDownload({
       media,
       targetFormat: {
@@ -3034,7 +3113,10 @@ export default function App() {
       filename,
       trackOverride: track,
       ext: 'mp3',
-      noticeLabel: `Unduhan "${track.title}" dimulai di browser (${activeKbps} kbps)`
+      noticeLabel: `Unduhan "${track.title}" dimulai di browser (${activeKbps} kbps)`,
+      onResult: (ok) => {
+        setSpotifyTrackStatuses((prev) => ({ ...prev, [track.id]: ok ? 'done' : 'error' }));
+      }
     });
   };
 
@@ -3052,7 +3134,7 @@ export default function App() {
     const filename = `DownloaderZero_${sanitizedTitle}_foto_${serialTag}_Ultra_HD.${ext}`;
 
     setErrorMessage(null);
-    setPhotoDownloadStatuses((prev) => ({ ...prev, [slideIndex]: 'done' }));
+    setPhotoDownloadStatuses((prev) => ({ ...prev, [slideIndex]: 'downloading' }));
     dispatchBrowserFileDownload({
       media,
       targetFormat: {
@@ -3065,7 +3147,10 @@ export default function App() {
       resolvedUrl: photoUrl,
       filename,
       ext,
-      noticeLabel: `Unduhan Foto #${slideNumber} dimulai di browser`
+      noticeLabel: `Unduhan Foto #${slideNumber} dimulai di browser`,
+      onResult: (ok) => {
+        setPhotoDownloadStatuses((prev) => ({ ...prev, [slideIndex]: ok ? 'done' : 'error' }));
+      }
     });
   };
 
@@ -3443,7 +3528,7 @@ export default function App() {
         const safeName = tbFile.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
         const filename = safeName.startsWith('DownloaderZero_') ? safeName : `DownloaderZero_${safeName}`;
         setErrorMessage(null);
-        setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'done' }));
+        setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: 'downloading' }));
         dispatchBrowserFileDownload({
           media,
           targetFormat: {
@@ -3458,7 +3543,10 @@ export default function App() {
           filename,
           ext: tbFile.extension || 'mp4',
           filesizeLabel: tbFile.size || 'Original',
-          noticeLabel: `Unduhan "${tbFile.filename}" dimulai di browser`
+          noticeLabel: `Unduhan "${tbFile.filename}" dimulai di browser`,
+          onResult: (ok) => {
+            setTeraboxFileStatuses((prev) => ({ ...prev, [tbFile.id]: ok ? 'done' : 'error' }));
+          }
         });
         return;
       }
@@ -4292,8 +4380,8 @@ export default function App() {
                 onClickDownload={handleExecuteActualDownload}
                 onSelectNewUiFormat={handleNewUiSelectDownloadFormat}
                 onDownloadAllPhotosZip={handleExecuteActualDownload}
-                chromeDownloadHref={isNewUi ? chromeDownloadHref : null}
-                chromeDownloadFilename={isNewUi ? chromeDownloadFilename : null}
+                chromeDownloadHref={chromeDownloadHref}
+                chromeDownloadFilename={chromeDownloadFilename}
                 onFinishNow={finishInstantDownloadReset}
                 onCancelDownload={handleCancelDownload}
                 onBackToHome={handleBackFromPreview}
@@ -4301,6 +4389,7 @@ export default function App() {
                 onResolveYoutubeMusicVideoUrl={handleResolveYoutubeMusicVideoUrl}
                 hasTriggeredDownload={hasTriggeredDownload}
                 directDownloadNotice={directDownloadNotice}
+                directDownloadState={directDownloadState}
                 resolvingFormatKey={resolvingFormatKey}
                 onAnalyzeNextUrl={(nextUrl) => {
                   void handleDownloadButtonClick(nextUrl, true);
