@@ -1322,24 +1322,40 @@ export async function resolveYouTubeServer2(
   };
 
   // Prioritize mp3youtube.cc first (genuine 4K/2K VP9 WebM + 1080p..144p H.264 MP4 + MP3),
-  // falling back cleanly to cnvmp3 and savetube while respecting excludeHost on retries.
+  // falling back cleanly to cnvmp3 and savetube while rotating engines on retries without
+  // permanently dropping healthy fallback engines (e.g. fresh yt-dl.click tunnel nodes).
   const engineOrder: Array<'mp3youtube' | 'cnvmp3' | 'savetube'> = isFromMp3Yt
-    ? ['cnvmp3', 'savetube']
+    ? ['cnvmp3', 'savetube', 'mp3youtube']
     : isFromMineCnv
       ? ['mp3youtube', 'savetube', 'cnvmp3']
       : isFromSaveTube
-        ? ['mp3youtube', 'cnvmp3']
+        ? ['mp3youtube', 'cnvmp3', 'savetube']
         : ['mp3youtube', 'cnvmp3', 'savetube'];
 
   let lastErr: any = null;
   for (const engine of engineOrder) {
     if (engine === 'mp3youtube') {
-      const mp3YtRes = await resolveMp3YouTubeDownload(
+      let mp3YtRes = await resolveMp3YouTubeDownload(
         canonicalUrl,
         requestedHeight,
         isAudio,
         requestedKbps
       );
+      if (mp3YtRes?.downloadUrl && isFromMp3Yt) {
+        try {
+          if (new URL(mp3YtRes.downloadUrl).hostname.toLowerCase() === excludeHost) {
+            const altRes = await resolveMp3YouTubeDownload(
+              canonicalUrl,
+              requestedHeight,
+              isAudio,
+              requestedKbps
+            );
+            if (altRes?.downloadUrl) {
+              mp3YtRes = altRes;
+            }
+          }
+        } catch {}
+      }
       if (mp3YtRes?.downloadUrl) return mp3YtRes;
     } else if (engine === 'cnvmp3') {
       try {

@@ -2114,7 +2114,7 @@ async function startServer() {
       const urlParamMatch = rawReqUrl.match(/(?:^|[?&])url=/);
       if (urlParamMatch && urlParamMatch.index !== undefined) {
         let extracted = rawReqUrl.slice(urlParamMatch.index + urlParamMatch[0].length);
-        const nextParamMatch = extracted.match(/&(?:filename|platform|sourceUrl|title|artist|album|genre|year|cover|apiKey|server|inline|bitrate|duration|audioUrl|res|original|prepare|cb)=/);
+        const nextParamMatch = extracted.match(/&(?:filename|platform|sourceUrl|title|artist|album|genre|year|cover|apiKey|server|inline|bitrate|duration|audioUrl|res|original|prepare|ext|type|cb)=/);
         if (nextParamMatch && nextParamMatch.index !== undefined) {
           extracted = extracted.slice(0, nextParamMatch.index);
         }
@@ -2740,15 +2740,29 @@ async function startServer() {
 
           if (detected === 'youtube') {
             tasks.push((async () => {
+              const ytResHint = rawResParam || (wantsMp3Output ? '320 kbps' : '1080p');
+              const ytTypeHint = wantsMp3Output ? 'audio' : 'video';
+              let firstResolvedHost = '';
               try {
                 const resolvedYt = await resolveYouTubeServer2(
                   sourceUrl,
                   '',
-                  rawResParam || (wantsMp3Output ? '320 kbps' : '1080p'),
-                  wantsMp3Output ? 'audio' : 'video',
+                  ytResHint,
+                  ytTypeHint,
                   { forceRefresh: true, excludeCdnHost: getHostKey(failedUrl) }
                 );
+                firstResolvedHost = getHostKey(resolvedYt.downloadUrl);
                 pushCandidate(resolvedYt.downloadUrl);
+              } catch {}
+              try {
+                const retryYt = await resolveYouTubeServer2(
+                  sourceUrl,
+                  '',
+                  ytResHint,
+                  ytTypeHint,
+                  firstResolvedHost ? { forceRefresh: true, excludeCdnHost: firstResolvedHost } : { forceRefresh: true }
+                );
+                pushCandidate(retryYt.downloadUrl);
               } catch {}
             })());
           }
@@ -3238,9 +3252,27 @@ async function startServer() {
         return;
       }
 
+      const isBrowserDownloadNavigation =
+        !isInline &&
+        !isPrepareOnly &&
+        (String(req.headers?.['sec-fetch-dest'] || '').toLowerCase() === 'document' ||
+          String(req.headers?.['sec-fetch-mode'] || '').toLowerCase() === 'navigate' ||
+          String(req.headers?.accept || '').toLowerCase().includes('text/html'));
+
+      const sendProxyError = (status: number, message: string) => {
+        if (isBrowserDownloadNavigation) {
+          res.status(status);
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.setHeader('Content-Disposition', 'inline');
+          res.send(message);
+          return;
+        }
+        res.status(status).json({ success: false, error: message });
+      };
+
       if (!response || !response.ok || !response.body) {
         console.warn(`[proxy-download] Upstream exhausted for host=${getHostKey(targetUrl)} status=${lastStatus} err=${lastErrMsg}`);
-        res.status(lastStatus || 502).json({ success: false, error: 'Gagal mengunduh berkas dari tautan sumber.' });
+        sendProxyError(lastStatus || 502, 'Gagal mengunduh berkas dari tautan sumber.');
         return;
       }
 
@@ -3297,16 +3329,13 @@ async function startServer() {
         }
         if (!recovered || !firstChunk) {
           console.warn('[proxy-download] Upstream served empty or invalid HTML/JSON/XML payload instead of binary media.');
-          res.status(502).json({
-            success: false,
-            error: 'Gagal mengunduh berkas dari tautan sumber.'
-          });
+          sendProxyError(502, 'Gagal mengunduh berkas dari tautan sumber.');
           return;
         }
       }
 
       if (!firstChunk) {
-        res.status(502).json({ success: false, error: 'Gagal mengunduh berkas dari tautan sumber.' });
+        sendProxyError(502, 'Gagal mengunduh berkas dari tautan sumber.');
         return;
       }
 
