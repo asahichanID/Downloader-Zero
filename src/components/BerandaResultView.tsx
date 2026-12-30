@@ -86,6 +86,7 @@ interface BerandaResultViewProps {
   onCancelDownload?: () => void;
   onBackToHome: () => void;
   onRefreshPreviewUrl?: () => Promise<string | null>;
+  onResolveYoutubeMusicVideoUrl?: () => Promise<string | null>;
   hasTriggeredDownload?: boolean;
   directDownloadNotice?: string | null;
   resolvingFormatKey?: string | null;
@@ -663,6 +664,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   onCancelDownload,
   onBackToHome,
   onRefreshPreviewUrl,
+  onResolveYoutubeMusicVideoUrl,
   hasTriggeredDownload = false,
   directDownloadNotice = null,
   resolvingFormatKey = null,
@@ -1519,6 +1521,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
         }}
         onBackToHome={onBackToHome}
         onRefreshPreviewUrl={onRefreshPreviewUrl}
+        onResolveVideoUrl={onResolveYoutubeMusicVideoUrl}
         nextUrlComposer={
           showNextUrlComposer && onAnalyzeNextUrl ? (
             <NextUrlComposerCard

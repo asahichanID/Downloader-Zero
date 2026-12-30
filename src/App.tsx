@@ -67,7 +67,8 @@ import {
 import { ensureFaststartMp4Blob } from './utils/mp4Compat.ts';
 import {
   canTriggerDirectCdnAttachment,
-  triggerNativeBrowserDownload
+  triggerNativeBrowserDownload,
+  isYouTubeMusicUrl
 } from './utils/directStream.ts';
 import type {
   PlatformType,
@@ -1635,6 +1636,38 @@ export default function App() {
     }
   }, [preparedDownload, serverMode, selectedAudioQuality]);
 
+  // Lazily resolve a lightweight direct CDN MP4 stream when user toggles YouTube Music to Video mode
+  const handleResolveYoutubeMusicVideoUrl = useCallback(async (): Promise<string | null> => {
+    if (!preparedDownload?.media) return null;
+    try {
+      const customKey = localStorage.getItem('dz_neoxr_api_key') || '';
+      const videoCandidates = preparedDownload.media.formats.filter((f) => f.type === 'video' && !f.dashAudioUrl);
+      const preferredVideo =
+        videoCandidates.find((f) => /\b360\b/.test(`${f.resolution || ''} ${f.id || ''}`)) ||
+        videoCandidates.find((f) => /\b480\b/.test(`${f.resolution || ''} ${f.id || ''}`)) ||
+        videoCandidates.find((f) => /\b720\b/.test(`${f.resolution || ''} ${f.id || ''}`)) ||
+        videoCandidates[0] ||
+        {
+          id: 'yt-s2-360',
+          quality: '360p Ringan',
+          resolution: '360p',
+          type: 'video' as const,
+          extension: 'mp4' as const,
+          url: '',
+          isDirect: true,
+          needsResolution: true
+        };
+      const { finalUrl } = await resolveFormatStreamOnServer(
+        preparedDownload.media,
+        preferredVideo,
+        customKey
+      );
+      return finalUrl && finalUrl.startsWith('http') ? finalUrl : null;
+    } catch {
+      return null;
+    }
+  }, [preparedDownload, serverMode, selectedAudioQuality]);
+
   // Resolve a single requested MediaFormat on the backend (/api/start-job -> /api/progress -> fallbacks)
   const resolveFormatStreamOnServer = async (
     media: MediaMetadata,
@@ -1787,6 +1820,9 @@ export default function App() {
       }
     }
 
+    const isYtMusicMeta =
+      meta.platform === 'youtube' && Boolean(meta.isYoutubeMusic || isYouTubeMusicUrl(meta.url));
+
     const photoFmt = meta.formats.find((f) => f.type === 'photos');
     const hasVideoFmt = meta.formats.some((f) => f.type === 'video');
     if (photoFmt && (meta.isPhotoSlide || !hasVideoFmt)) {
@@ -1794,19 +1830,25 @@ export default function App() {
       return;
     }
 
+    const audioFormats = meta.formats.filter((f) => f.type === 'audio');
     const videoFormats = meta.formats.filter((f) => f.type === 'video');
-    const baseVid =
-      videoFormats.find((f) => (f.resolution || '').toLowerCase() === 'original') ||
-      videoFormats.find((f) => (f.extension || 'mp4').toLowerCase() === 'mp4') ||
-      videoFormats[0] ||
-      meta.formats[0];
+    const baseVid = isYtMusicMeta
+      ? (audioFormats.find((f) => /\b128\b/.test(`${f.resolution || ''} ${f.quality || ''} ${f.id || ''}`)) ||
+         audioFormats.find((f) => /\b192\b/.test(`${f.resolution || ''} ${f.quality || ''} ${f.id || ''}`)) ||
+         audioFormats[0] ||
+         videoFormats.find((f) => /\b360\b/.test(`${f.resolution || ''} ${f.id || ''}`)) ||
+         meta.formats[0])
+      : (videoFormats.find((f) => (f.resolution || '').toLowerCase() === 'original') ||
+         videoFormats.find((f) => (f.extension || 'mp4').toLowerCase() === 'mp4') ||
+         videoFormats[0] ||
+         meta.formats[0]);
 
     if (!baseVid) {
       throw new Error('Format media tidak ditemukan untuk tautan ini.');
     }
 
     const origFormat: MediaFormat =
-      baseVid.type === 'video'
+      !isYtMusicMeta && baseVid.type === 'video'
         ? {
             ...baseVid,
             id: meta.platform === 'tiktok' ? 'tt-original' : `${baseVid.id || 'video'}-original`,
@@ -4256,6 +4298,7 @@ export default function App() {
                 onCancelDownload={handleCancelDownload}
                 onBackToHome={handleBackFromPreview}
                 onRefreshPreviewUrl={handleRefreshPreviewUrl}
+                onResolveYoutubeMusicVideoUrl={handleResolveYoutubeMusicVideoUrl}
                 hasTriggeredDownload={hasTriggeredDownload}
                 directDownloadNotice={directDownloadNotice}
                 resolvingFormatKey={resolvingFormatKey}

@@ -123,10 +123,17 @@ export function isSignedUrlExpired(rawUrl?: string | null, bufferSec = 10): bool
       }
     }
 
-    // Generic AWS/CloudFront Expires=<unix_seconds>
-    const genericExpires = parsed.searchParams.get('Expires') || parsed.searchParams.get('expires');
-    if (genericExpires && /^\d{9,12}$/.test(genericExpires)) {
-      if (Number(genericExpires) <= nowSec) return true;
+    // Generic AWS/CloudFront Expires=<unix_seconds> or tunnel exp=<unix_seconds_or_ms>
+    const genericExpires =
+      parsed.searchParams.get('Expires') ||
+      parsed.searchParams.get('expires') ||
+      parsed.searchParams.get('exp');
+    if (genericExpires && /^\d{9,14}$/.test(genericExpires)) {
+      const rawNum = Number(genericExpires);
+      const expSec = genericExpires.length >= 13 ? Math.floor(rawNum / 1000) : rawNum;
+      if (Number.isFinite(expSec) && expSec > 1_500_000_000 && expSec <= nowSec) {
+        return true;
+      }
     }
   } catch {
     return false;
@@ -402,3 +409,152 @@ export function formatPlayerTime(seconds?: number | null): string {
   }
   return `${m}:${String(sec).padStart(2, '0')}`;
 }
+
+/**
+ * Checks whether a remote CDN host requires a non-empty Referer header
+ * (our app's own real origin via standard W3C 'strict-origin-when-cross-origin'
+ * policy) instead of the document-level 'no-referrer' meta tag.
+ * Empirically, yt-dl.click returns HTTP 403 when Referer is omitted and HTTP 200
+ * with Access-Control-Allow-Origin: * when Referer contains the app origin.
+ */
+export function shouldSendOriginReferrer(rawUrl?: string | null): boolean {
+  const host = getHostSafely(rawUrl);
+  if (!host) return false;
+  return (
+    host.includes('yt-dl.click') ||
+    host.includes('mp3youtube.cc') ||
+    host.includes('minecnv.com') ||
+    host.includes('cnvmp3.com') ||
+    host.includes('savetube.vip')
+  );
+}
+
+/**
+ * Infers an accurate HTML5 media MIME type hint for <source type="...">,
+ * critical when a CDN omits the Content-Type header (e.g. yt-dl.click tunnels).
+ */
+export function getAudioMimeType(rawUrl?: string | null, fallbackExt?: string | null): string {
+  const ext = (fallbackExt || '').toLowerCase().replace(/^\./, '');
+  const lowerUrl = (rawUrl || '').toLowerCase();
+
+  let urlPathExt = '';
+  if (rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      const pathMatch = parsed.pathname.match(/\.([a-z0-9]{2,5})$/i);
+      if (pathMatch?.[1]) {
+        urlPathExt = pathMatch[1].toLowerCase();
+      }
+      const mimeParam = parsed.searchParams.get('mime');
+      if (mimeParam && /^(audio|video)\//i.test(mimeParam)) {
+        return mimeParam.split(';')[0].trim().toLowerCase();
+      }
+    } catch {}
+  }
+
+  const effectiveExt = urlPathExt || ext;
+  if (effectiveExt === 'mp3' || lowerUrl.includes('.mp3')) return 'audio/mpeg';
+  if (effectiveExt === 'm4a' || lowerUrl.includes('.m4a')) return 'audio/mp4';
+  if (effectiveExt === 'aac' || lowerUrl.includes('.aac')) return 'audio/aac';
+  if (effectiveExt === 'opus') return 'audio/webm; codecs="opus"';
+  if (effectiveExt === 'ogg' || effectiveExt === 'oga') return 'audio/ogg';
+  if (effectiveExt === 'wav') return 'audio/wav';
+  if (effectiveExt === 'webm') return 'audio/webm';
+  if (effectiveExt === 'mp4' || effectiveExt === 'm4v') return 'video/mp4';
+  if (effectiveExt === 'mov') return 'video/mp4';
+  // Default for yt-dl.click / MP3 audio tunnels when extension hints are absent
+  return 'audio/mpeg';
+}
+
+function scoreDirectAudioFormat(fmt: MediaFormat, isResolvedPrimary: boolean): number {
+  let score = 0;
+  const ext = (fmt.extension || '').toLowerCase();
+
+  if (fmt.type === 'audio') {
+    score += 200;
+    if (ext === 'mp3') score += 80;
+    else if (ext === 'm4a' || ext === 'aac') score += 65;
+    else if (ext === 'opus' || ext === 'ogg' || ext === 'webm') score += 45;
+
+    const hay = `${fmt.resolution || ''} ${fmt.quality || ''} ${fmt.id || ''}`.toLowerCase();
+    if (/\b128\b/.test(hay)) score += 30;
+    else if (/\b192\b/.test(hay)) score += 24;
+    else if (/\b96\b/.test(hay)) score += 18;
+    else if (/\b256\b/.test(hay)) score += 14;
+    else if (/\b320\b/.test(hay)) score += 10;
+    else if (/\b64\b/.test(hay)) score += 8;
+  } else if (fmt.type === 'video' && !fmt.dashAudioUrl) {
+    // Fallback to lightweight muxed video only if no standalone audio CDN URL exists
+    score += 40;
+    if (ext === 'mp4') score += 25;
+    const h = parseFormatHeight(fmt);
+    if (h !== null) {
+      if (h <= 360) score += 20;
+      else if (h <= 480) score += 16;
+      else if (h === 720) score += 10;
+    }
+  } else {
+    return -999;
+  }
+
+  if (isResolvedPrimary) score += 35;
+  if (isHostKnownSlowForDirectPreview(fmt.url)) score -= 500;
+  return score;
+}
+
+/**
+ * Returns an ordered list of directly-streamable CDN URLs for audio playback
+ * (standalone MP3/M4A audio streams first, lightweight muxed video fallback last).
+ * Never returns /api/ proxy URLs.
+ */
+export function getDirectAudioPreviewCandidates(
+  media?: MediaMetadata | null,
+  format?: MediaFormat | null,
+  resolvedUrl?: string | null
+): Array<{ url: string; mimeType: string; isAudioFormat: boolean }> {
+  const scored: Array<{ url: string; mimeType: string; isAudioFormat: boolean; score: number }> = [];
+  const seen = new Set<string>();
+
+  const pushCandidate = (rawUrl: string, fmt?: MediaFormat | null, isPrimary = false) => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    if (!isDirectCdnVideoUrl(trimmed) || isSignedUrlExpired(trimmed)) return;
+    const effectiveFmt: MediaFormat = fmt || {
+      id: 'primary',
+      quality: '',
+      type: 'audio',
+      extension: 'mp3',
+      url: trimmed,
+      isDirect: true
+    };
+    const score = scoreDirectAudioFormat({ ...effectiveFmt, url: trimmed }, isPrimary);
+    if (score <= -200) return;
+    seen.add(trimmed);
+    const isAudioFormat = effectiveFmt.type === 'audio' || /\.(mp3|m4a|aac|opus|ogg|wav)(?:[?#]|$)/i.test(trimmed);
+    scored.push({
+      url: trimmed,
+      mimeType: getAudioMimeType(trimmed, effectiveFmt.extension || (isAudioFormat ? 'mp3' : 'mp4')),
+      isAudioFormat,
+      score
+    });
+  };
+
+  if (resolvedUrl) {
+    pushCandidate(resolvedUrl, format, true);
+  }
+
+  if (media?.formats && Array.isArray(media.formats)) {
+    for (const f of media.formats) {
+      if (!f.url) continue;
+      if (f.type === 'audio' || (f.type === 'video' && !f.dashAudioUrl)) {
+        const isPrimary = Boolean(resolvedUrl && f.url.trim() === resolvedUrl.trim());
+        pushCandidate(f.url, f, isPrimary);
+      }
+    }
+  }
+
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .map(({ url, mimeType, isAudioFormat }) => ({ url, mimeType, isAudioFormat }));
+}
+

@@ -122,8 +122,36 @@ const SHAZAM_USER_AGENTS = [
   'Shazam/14.18.0 (iPhone; iOS 17.4; Scale/3.00)'
 ];
 
-async function queryShazamDiscovery(sigUri: string, samplems: number): Promise<CatalogMatch | null> {
-  if (!sigUri || !samplems || samplems < 500) return null;
+let shazamCooldownUntilMs = 0;
+
+interface ShazamQueryResult {
+  match: CatalogMatch | null;
+  rateLimited: boolean;
+}
+
+function parseRetryAfterMs(headerVal: string | null): number {
+  const DEFAULT_COOLDOWN_MS = 2 * 60 * 1000;
+  const MIN_COOLDOWN_MS = 30 * 1000;
+  const MAX_COOLDOWN_MS = 10 * 60 * 1000;
+  if (!headerVal) return DEFAULT_COOLDOWN_MS;
+  const seconds = Number(headerVal.trim());
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(MAX_COOLDOWN_MS, Math.max(MIN_COOLDOWN_MS, Math.round(seconds * 1000)));
+  }
+  const dateMs = Date.parse(headerVal);
+  if (Number.isFinite(dateMs) && dateMs > Date.now()) {
+    return Math.min(MAX_COOLDOWN_MS, Math.max(MIN_COOLDOWN_MS, dateMs - Date.now()));
+  }
+  return DEFAULT_COOLDOWN_MS;
+}
+
+async function queryShazamDiscovery(sigUri: string, samplems: number): Promise<ShazamQueryResult> {
+  if (!sigUri || !samplems || samplems < 500) {
+    return { match: null, rateLimited: false };
+  }
+  if (Date.now() < shazamCooldownUntilMs) {
+    return { match: null, rateLimited: true };
+  }
 
   const uuid1 = crypto.randomUUID().toUpperCase();
   const uuid2 = crypto.randomUUID().toUpperCase();
@@ -156,6 +184,11 @@ async function queryShazamDiscovery(sigUri: string, samplems: number): Promise<C
     signal: AbortSignal.timeout(5500)
   });
 
+  if (res.status === 429) {
+    shazamCooldownUntilMs = Date.now() + parseRetryAfterMs(res.headers.get('retry-after'));
+    return { match: null, rateLimited: true };
+  }
+
   if (!res.ok) {
     throw new Error(`Shazam discovery HTTP ${res.status}`);
   }
@@ -163,7 +196,7 @@ async function queryShazamDiscovery(sigUri: string, samplems: number): Promise<C
   const json = await res.json();
   const track = json?.track;
   if (!track || typeof track.title !== 'string' || !track.title.trim()) {
-    return null;
+    return { match: null, rateLimited: false };
   }
 
   let album: string | undefined;
@@ -185,10 +218,13 @@ async function queryShazamDiscovery(sigUri: string, samplems: number): Promise<C
   const rawCover = track.images?.coverarthq || track.images?.coverart || track.share?.image || undefined;
 
   return {
-    title: track.title.trim(),
-    artist: typeof track.subtitle === 'string' && track.subtitle.trim() ? track.subtitle.trim() : undefined,
-    album,
-    cover: typeof rawCover === 'string' && rawCover.startsWith('http') ? rawCover : undefined
+    rateLimited: false,
+    match: {
+      title: track.title.trim(),
+      artist: typeof track.subtitle === 'string' && track.subtitle.trim() ? track.subtitle.trim() : undefined,
+      album,
+      cover: typeof rawCover === 'string' && rawCover.startsWith('http') ? rawCover : undefined
+    }
   };
 }
 
@@ -226,59 +262,68 @@ export async function detectSongFromAudioContent(input: UnifiedSongDetectInput):
     { offset: 3, seconds: 12 }
   ];
 
+  let shazamRateLimited = Date.now() < shazamCooldownUntilMs;
+
   try {
-    for (const win of windows) {
-      let sigs: ShazamSignature[] = [];
-      try {
-        sigs = shazamCore.recognizeBytes(audioBytes, win.offset, win.seconds) || [];
-      } catch {
-        sigs = [];
-      }
-
-      if (sigs.length === 0) continue;
-
-      const sig = sigs[0];
-      let sigUri = '';
-      let sigMs = 0;
-      try {
-        sigUri = sig.uri;
-        sigMs = sig.samplems;
-      } finally {
-        for (const s of sigs) {
-          try {
-            s.free?.();
-          } catch {}
+    if (!shazamRateLimited) {
+      for (const win of windows) {
+        let sigs: ShazamSignature[] = [];
+        try {
+          sigs = shazamCore.recognizeBytes(audioBytes, win.offset, win.seconds) || [];
+        } catch {
+          sigs = [];
         }
-      }
 
-      if (!sigUri || sigMs < 1000) continue;
+        if (sigs.length === 0) continue;
 
-      const match = await queryShazamDiscovery(sigUri, sigMs);
-      if (match?.title && !isGenericOriginalSoundTitle(match.title, input.videoAuthor)) {
-        // Fill missing album/cover via free iTunes Search if needed
-        let album = match.album;
-        let cover = match.cover;
-        if (!album || !cover) {
-          const itunes = await enrichSongFromItunesCatalog(match.title, match.artist);
-          if (itunes) {
-            album = album || itunes.album;
-            cover = cover || itunes.cover;
+        const sig = sigs[0];
+        let sigUri = '';
+        let sigMs = 0;
+        try {
+          sigUri = sig.uri;
+          sigMs = sig.samplems;
+        } finally {
+          for (const s of sigs) {
+            try {
+              s.free?.();
+            } catch {}
           }
         }
 
-        return {
-          status: 'detected',
-          title: match.title,
-          artist: match.artist,
-          album,
-          cover: cover || input.metadataSongHint?.cover,
-          confidence: 'high',
-          method: 'audio-content'
-        };
+        if (!sigUri || sigMs < 1000) continue;
+
+        const { match, rateLimited } = await queryShazamDiscovery(sigUri, sigMs);
+        if (rateLimited) {
+          shazamRateLimited = true;
+          break;
+        }
+
+        if (match?.title && !isGenericOriginalSoundTitle(match.title, input.videoAuthor)) {
+          // Fill missing album/cover via free iTunes Search if needed
+          let album = match.album;
+          let cover = match.cover;
+          if (!album || !cover) {
+            const itunes = await enrichSongFromItunesCatalog(match.title, match.artist);
+            if (itunes) {
+              album = album || itunes.album;
+              cover = cover || itunes.cover;
+            }
+          }
+
+          return {
+            status: 'detected',
+            title: match.title,
+            artist: match.artist,
+            album,
+            cover: cover || input.metadataSongHint?.cover,
+            confidence: 'high',
+            method: 'audio-content'
+          };
+        }
       }
     }
 
-    // No acoustic fingerprint match: fall back to clean non-generic metadata hint + free catalog enrichment if present
+    // No acoustic fingerprint match or Shazam rate-limited: fall back to clean metadata hint + free iTunes catalog enrichment
     if (input.metadataSongHint?.status === 'detected' && input.metadataSongHint.title) {
       const itunes = await enrichSongFromItunesCatalog(input.metadataSongHint.title, input.metadataSongHint.artist);
       if (itunes?.title) {
@@ -293,6 +338,29 @@ export async function detectSongFromAudioContent(input: UnifiedSongDetectInput):
         };
       }
       return input.metadataSongHint;
+    }
+
+    // Secondary fallback when Shazam is rate-limited: try enriching non-generic video title directly via iTunes catalog
+    if (shazamRateLimited && input.videoTitle && !isGenericOriginalSoundTitle(input.videoTitle, input.videoAuthor)) {
+      const itunes = await enrichSongFromItunesCatalog(input.videoTitle, input.videoAuthor);
+      if (itunes?.title) {
+        return {
+          status: 'detected',
+          title: itunes.title,
+          artist: itunes.artist || input.videoAuthor,
+          album: itunes.album,
+          cover: itunes.cover,
+          confidence: 'medium',
+          method: 'catalog'
+        };
+      }
+    }
+
+    if (shazamRateLimited) {
+      return {
+        status: 'unavailable',
+        reason: 'Layanan pengenalan lagu sedang membatasi permintaan sementara. Coba lagi beberapa menit lagi.'
+      };
     }
 
     return {

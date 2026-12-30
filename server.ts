@@ -17,6 +17,7 @@ import ffmpegStaticPath from 'ffmpeg-static';
 import { extractMedia, detectPlatform, resolveTikTokDownload, collectTikTokCandidateUrls, resolveYouTubeServer2, resolveSpotifyFullAudioServer2, resolveInstagramServer2, resolvePinterestServer2, resolveFacebookServer2, resolveTeraboxServer2, checkNeoxrApiKeyStatus, isNeoxrKeyKnownLimited, getConfiguredTeraboxCookie } from './src/services/scraper.ts';
 import { getTikTokCdnCookieForUrl } from './src/services/server2/tiktok-s2.ts';
 import { detectSongFromAudioContent, getCachedSongResult, setCachedSongResult } from './src/services/songEngine.ts';
+import ytmAudioStreamHandler from './api/ytm-audio-stream.ts';
 import { buildMetadataSongHint } from './src/services/songHints.ts';
 import type { PlatformType, SongInfo } from './src/types/index.ts';
 import { inspectMp4HeaderBytes, inspectTailMoovBytes } from './src/utils/mp4Compat.ts';
@@ -2093,6 +2094,11 @@ async function startServer() {
   });
 
   // 4. Proxy stream for instant automatic download attachment with multi-platform resilience & SSRF shielding
+  // 2d. Dedicated YouTube Music Audio progressive streaming fallback (zero full-file buffering)
+  app.all('/api/ytm-audio-stream', proxyLimiter, async (req: Request, res: Response) => {
+    await ytmAudioStreamHandler(req, res);
+  });
+
   app.get('/api/proxy-download', proxyLimiter, async (req: Request, res: Response) => {
     try {
       // 1. Extract targetUrl reliably from query or raw URL, preserving all nested parameters
