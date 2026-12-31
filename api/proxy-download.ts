@@ -1143,7 +1143,8 @@ export default async function handler(req: any, res: any) {
         candidateUrl.includes('1024tera') ||
         candidateUrl.includes('4funbox') ||
         candidateUrl.includes('nephobox') ||
-        candidateUrl.includes('freeterabox')
+        candidateUrl.includes('freeterabox') ||
+        candidateUrl.includes('momerybox')
       ) {
         return 'https://www.terabox.app/';
       }
@@ -1965,7 +1966,9 @@ export default async function handler(req: any, res: any) {
         }
 
         clearWinningStrategy(candidateTarget);
-        lastStatus = isNonMediaContentType(candidateCt) || isZeroLength ? 502 : resCandidate.status;
+        lastStatus = !resCandidate.ok
+          ? resCandidate.status
+          : (isNonMediaContentType(candidateCt) || isZeroLength ? 502 : resCandidate.status);
         lastErrMsg = `HTTP ${resCandidate.status} (${candidateCt || 'unknown'})`;
         try { await resCandidate.body?.cancel(); } catch {}
         return null;
@@ -1979,7 +1982,7 @@ export default async function handler(req: any, res: any) {
         const cfg = orderedConfigs[attemptIdx];
         if (clientAborted) return null;
         try {
-          const timeoutMs = isKnownSlowHost ? 3200 : (attemptIdx === 0 ? 6000 : 4000);
+          const timeoutMs = isKnownSlowHost ? 4000 : (attemptIdx === 0 ? 10000 : 6000);
           const okRes = await attemptSingleFetch(cfg, true, timeoutMs);
           consecutiveNetworkErrors = 0;
           if (okRes) return okRes;
@@ -1994,7 +1997,7 @@ export default async function handler(req: any, res: any) {
           }
 
           if ((lastStatus === 429 || lastStatus >= 500) && attemptIdx < maxConfigsToTry - 1) {
-            await new Promise((r) => setTimeout(r, 150));
+            await new Promise((r) => setTimeout(r, 350));
           }
         } catch (e: any) {
           if (clientAborted) return null;
@@ -2003,19 +2006,11 @@ export default async function handler(req: any, res: any) {
           lastErrMsg = e?.message || String(e);
           console.warn('[api/proxy-download] Candidate fetch notice:', lastErrMsg);
           const isDnsOrConnectDead = /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|CERT_|ERR_TLS/i.test(lastErrMsg);
-          const isTimeoutOrNetErr =
-            /TimeoutError|AbortError|timed?\s*out|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|ECONNRESET/i.test(lastErrMsg) ||
-            e?.name === 'TimeoutError' ||
-            e?.name === 'AbortError';
-          if (
-            isDnsOrConnectDead ||
-            (isTimeoutOrNetErr && hasSourceFallback) ||
-            consecutiveNetworkErrors >= 2
-          ) {
+          if (isDnsOrConnectDead || consecutiveNetworkErrors >= 2) {
             break;
           }
           if (attemptIdx < maxConfigsToTry - 1) {
-            await new Promise((r) => setTimeout(r, 150));
+            await new Promise((r) => setTimeout(r, 300));
           }
         }
       }
@@ -2079,9 +2074,23 @@ export default async function handler(req: any, res: any) {
       return;
     }
 
+    const formatSafeUpstreamReason = (status: number, errMsg: string): string => {
+      if (status === 429) return ' (server sumber membatasi permintaan, HTTP 429)';
+      if (status === 403) return ' (akses ditolak server sumber, HTTP 403)';
+      if (status === 404 || status === 410) return ` (tautan sumber kedaluwarsa, HTTP ${status})`;
+      if (/TimeoutError|AbortError|timed?\s*out|UND_ERR_HEADERS_TIMEOUT|UND_ERR_CONNECT_TIMEOUT/i.test(errMsg)) {
+        return ' (waktu tunggu server sumber habis)';
+      }
+      if (status >= 500) return ` (HTTP ${status})`;
+      return '';
+    };
+
     if (!remoteRes || !remoteRes.ok || !remoteRes.body) {
       console.warn(`[api/proxy-download] Upstream exhausted for host=${getHostKey(targetUrl)} status=${lastStatus} err=${lastErrMsg}`);
-      sendProxyError(lastStatus || 502, 'Gagal mengunduh berkas dari tautan sumber.');
+      sendProxyError(
+        lastStatus || 502,
+        `Gagal mengunduh berkas dari tautan sumber.${formatSafeUpstreamReason(lastStatus, lastErrMsg)}`
+      );
       return;
     }
 
@@ -2138,13 +2147,13 @@ export default async function handler(req: any, res: any) {
       }
       if (!recovered || !firstChunk) {
         console.warn('[api/proxy-download] Upstream served empty or invalid HTML/JSON/XML payload instead of binary media.');
-        sendProxyError(502, 'Gagal mengunduh berkas dari tautan sumber.');
+        sendProxyError(502, 'Gagal mengunduh berkas dari tautan sumber. (respons bukan berkas media)');
         return;
       }
     }
 
     if (!firstChunk) {
-      sendProxyError(502, 'Gagal mengunduh berkas dari tautan sumber.');
+      sendProxyError(502, 'Gagal mengunduh berkas dari tautan sumber. (berkas kosong)');
       return;
     }
 

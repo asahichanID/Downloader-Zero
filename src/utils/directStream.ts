@@ -337,14 +337,15 @@ export interface DirectCdnProbeResult {
 }
 
 /**
- * Performs a lightweight direct browser Range probe against a CDN URL to confirm
+ * Performs a lightweight direct browser simple-GET probe against a CDN URL to confirm
  * it is reachable from the user's own IP/browser, returns genuine binary media
  * (not an HTML/JSON/XML error page), and will download as an attachment without
- * hijacking the tab. Immediately cancels the stream after inspecting the first chunk.
+ * hijacking the tab. Uses a CORS simple GET (no custom Range header) so CDNs that
+ * reject OPTIONS preflight still pass, and immediately cancels after the first chunk.
  */
 export async function probeDirectCdnAttachment(
   rawUrl: string,
-  timeoutMs = 4000
+  timeoutMs = 4500
 ): Promise<DirectCdnProbeResult> {
   const refPolicy: ReferrerPolicy = shouldSendOriginReferrer(rawUrl) ? 'origin' : 'no-referrer';
   if (!isDirectCdnVideoUrl(rawUrl) || isSignedUrlExpired(rawUrl)) {
@@ -360,7 +361,6 @@ export async function probeDirectCdnAttachment(
       mode: 'cors',
       credentials: 'omit',
       referrerPolicy: refPolicy,
-      headers: { Range: 'bytes=0-1023' },
       signal: controller.signal
     });
 
