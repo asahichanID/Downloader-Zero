@@ -739,6 +739,7 @@ export async function resolveSpotifyFullAudioServer2(
 
   // 3. Resolve best matching candidate to direct MP3 CDN via SaveTube/CNVMP3/Clipto multi-engine and verify CDN health
   const getAudioReferer = (dlUrl: string): string => {
+    if (dlUrl.includes('yt-dl.click') || dlUrl.includes('mp3youtube.cc')) return 'https://iframe.y2meta-uk.com/';
     if (dlUrl.includes('minecnv.com') || dlUrl.includes('cnvmp3.com')) return 'https://cnvmp3.com/';
     if (dlUrl.includes('savetube')) return 'https://save-tube.com/';
     if (dlUrl.includes('googlevideo') || dlUrl.includes('youtube')) return 'https://www.youtube.com/';

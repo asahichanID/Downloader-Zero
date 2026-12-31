@@ -316,6 +316,9 @@ export function canTriggerDirectCdnAttachment(rawUrl?: string | null): boolean {
     ).toLowerCase();
     if (dl === '1' || dl === 'true') return true;
     const host = parsed.hostname.toLowerCase();
+    if (host.includes('yt-dl.click') && parsed.pathname.includes('/tunnel')) {
+      return true;
+    }
     if (host.includes('pcs.baidu.com') || host.includes('1024tera.com') || host.includes('terabox')) {
       return parsed.pathname.includes('/file/') || parsed.searchParams.has('fin');
     }
@@ -323,6 +326,103 @@ export function canTriggerDirectCdnAttachment(rawUrl?: string | null): boolean {
     return false;
   }
   return false;
+}
+
+export interface DirectCdnProbeResult {
+  ok: boolean;
+  isAttachment: boolean;
+  referrerPolicy: ReferrerPolicy;
+  status?: number;
+  reason?: string;
+}
+
+/**
+ * Performs a lightweight direct browser Range probe against a CDN URL to confirm
+ * it is reachable from the user's own IP/browser, returns genuine binary media
+ * (not an HTML/JSON/XML error page), and will download as an attachment without
+ * hijacking the tab. Immediately cancels the stream after inspecting the first chunk.
+ */
+export async function probeDirectCdnAttachment(
+  rawUrl: string,
+  timeoutMs = 4000
+): Promise<DirectCdnProbeResult> {
+  const refPolicy: ReferrerPolicy = shouldSendOriginReferrer(rawUrl) ? 'origin' : 'no-referrer';
+  if (!isDirectCdnVideoUrl(rawUrl) || isSignedUrlExpired(rawUrl)) {
+    return { ok: false, isAttachment: false, referrerPolicy: refPolicy, reason: 'not-direct-or-expired' };
+  }
+  const knownAttachment = canTriggerDirectCdnAttachment(rawUrl);
+  const controller = new AbortController();
+  const timer = typeof window !== 'undefined' ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  try {
+    const res = await fetch(rawUrl.trim(), {
+      method: 'GET',
+      mode: 'cors',
+      credentials: 'omit',
+      referrerPolicy: refPolicy,
+      headers: { Range: 'bytes=0-1023' },
+      signal: controller.signal
+    });
+
+    if (!res.ok) {
+      try { await res.body?.cancel(); } catch {}
+      return { ok: false, isAttachment: false, referrerPolicy: refPolicy, status: res.status, reason: `http-${res.status}` };
+    }
+
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (
+      ct.includes('text/html') ||
+      ct.includes('application/xhtml+xml') ||
+      ct.includes('application/json') ||
+      ct.includes('text/xml') ||
+      ct.includes('application/xml')
+    ) {
+      try { await res.body?.cancel(); } catch {}
+      return { ok: false, isAttachment: false, referrerPolicy: refPolicy, status: res.status, reason: `non-media-${ct}` };
+    }
+
+    const exposedDisp = (res.headers.get('content-disposition') || '').toLowerCase();
+    const isAttachment = exposedDisp.includes('attachment') || knownAttachment;
+
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const { done, value } = await reader.read();
+      try { await reader.cancel(); } catch {}
+      if (done || !value || value.length === 0) {
+        return { ok: false, isAttachment: false, referrerPolicy: refPolicy, status: res.status, reason: 'empty-body' };
+      }
+      const sample = new TextDecoder('utf-8', { fatal: false })
+        .decode(value.subarray(0, 512))
+        .replace(/^\uFEFF/, '')
+        .trim();
+      const looksLikeError =
+        /^<!doctype\s+html/i.test(sample) ||
+        /^<html[\s>]/i.test(sample) ||
+        /^<head[\s>]/i.test(sample) ||
+        /^<\?xml\b/i.test(sample) ||
+        /^<Error>/i.test(sample) ||
+        sample.startsWith('{"success":false') ||
+        sample.startsWith('{"error_code"') ||
+        sample.startsWith('{"docs_url"') ||
+        (sample.startsWith('{') && (sample.includes('"status":false') || sample.includes('"error"')));
+      if (looksLikeError) {
+        return { ok: false, isAttachment: false, referrerPolicy: refPolicy, status: res.status, reason: 'disguised-error' };
+      }
+    }
+
+    return { ok: true, isAttachment, referrerPolicy: refPolicy, status: res.status };
+  } catch (err: any) {
+    return {
+      ok: false,
+      isAttachment: false,
+      referrerPolicy: refPolicy,
+      reason: err?.name === 'AbortError' ? 'timeout' : (err?.message || 'cors-or-network')
+    };
+  } finally {
+    if (timer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+  }
 }
 
 /**
@@ -384,7 +484,11 @@ export function clearDownloadTokenCookie(token: string): void {
  * reliably after async format resolution (when transient user activation expires)
  * and inside embedded preview iframes, without rel="noopener noreferrer" issues.
  */
-export function triggerNativeBrowserDownload(href: string, filename: string): void {
+export function triggerNativeBrowserDownload(
+  href: string,
+  filename: string,
+  options?: { referrerPolicy?: ReferrerPolicy; allowDirectIframe?: boolean }
+): void {
   if (typeof document === 'undefined' || !href) return;
 
   const isSameOriginProxy = (() => {
@@ -403,11 +507,16 @@ export function triggerNativeBrowserDownload(href: string, filename: string): vo
     /iPad|iPhone|iPod/i.test(ua) ||
     (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
-  if (isSameOriginProxy && !isIos) {
+  const refPolicy = options?.referrerPolicy;
+
+  if ((isSameOriginProxy || options?.allowDirectIframe) && !isIos) {
     try {
       const iframe = document.createElement('iframe');
       iframe.setAttribute('aria-hidden', 'true');
       iframe.setAttribute('tabindex', '-1');
+      if (refPolicy) {
+        iframe.referrerPolicy = refPolicy;
+      }
       iframe.style.position = 'fixed';
       iframe.style.width = '0';
       iframe.style.height = '0';
@@ -429,6 +538,9 @@ export function triggerNativeBrowserDownload(href: string, filename: string): vo
   const link = document.createElement('a');
   link.style.display = 'none';
   link.href = href;
+  if (refPolicy) {
+    link.referrerPolicy = refPolicy;
+  }
   if (filename) {
     link.download = filename;
   }

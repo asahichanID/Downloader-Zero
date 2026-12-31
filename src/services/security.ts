@@ -258,8 +258,9 @@ export function applySecurityHeaders(_req: Request, res: Response, next: NextFun
   // Basic XSS defense for older browsers
   res.setHeader('X-XSS-Protection', '1; mode=block');
 
-  // Strictly suppress Referer leakage of user links across origins
-  res.setHeader('Referrer-Policy', 'no-referrer');
+  // Send bare origin only on cross-origin HTTPS requests (never leak URL paths/queries)
+  // so direct CDN attachment downloads that check for a non-empty Referer succeed.
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 
   // Restrict hardware/sensor/tracking API access from malicious injections
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()');

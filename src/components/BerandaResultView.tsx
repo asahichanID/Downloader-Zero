@@ -82,6 +82,7 @@ interface BerandaResultViewProps {
   onDownloadAllPhotosZip?: () => void;
   chromeDownloadHref?: string | null;
   chromeDownloadFilename?: string | null;
+  chromeDownloadReferrerPolicy?: ReferrerPolicy;
   onFinishNow?: () => void;
   onCancelDownload?: () => void;
   onBackToHome: () => void;
@@ -480,6 +481,7 @@ interface NextUrlComposerCardProps {
   noticeState?: 'idle' | 'pending' | 'confirmed' | 'timeout';
   downloadHref?: string | null;
   downloadFilename?: string | null;
+  downloadReferrerPolicy?: ReferrerPolicy;
 }
 
 const NextUrlComposerCard: React.FC<NextUrlComposerCardProps> = React.memo(({
@@ -488,7 +490,8 @@ const NextUrlComposerCard: React.FC<NextUrlComposerCardProps> = React.memo(({
   noticeText = null,
   noticeState = 'idle',
   downloadHref = null,
-  downloadFilename = null
+  downloadFilename = null,
+  downloadReferrerPolicy
 }) => {
   const [nextUrl, setNextUrl] = useState<string>('');
   const [localError, setLocalError] = useState<string | null>(null);
@@ -565,6 +568,7 @@ const NextUrlComposerCard: React.FC<NextUrlComposerCardProps> = React.memo(({
             <a
               href={downloadHref}
               download={downloadFilename || undefined}
+              referrerPolicy={downloadReferrerPolicy}
               className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition-colors ${
                 noticeState === 'timeout'
                   ? 'bg-amber-600 hover:bg-amber-700 text-white'
@@ -699,6 +703,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
   onDownloadAllPhotosZip,
   chromeDownloadHref = null,
   chromeDownloadFilename = null,
+  chromeDownloadReferrerPolicy,
   onFinishNow,
   onCancelDownload,
   onBackToHome,
@@ -1571,6 +1576,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
               noticeState={directDownloadState}
               downloadHref={chromeDownloadHref}
               downloadFilename={chromeDownloadFilename}
+              downloadReferrerPolicy={chromeDownloadReferrerPolicy}
             />
           ) : undefined
         }
@@ -1612,6 +1618,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
               noticeState={directDownloadState}
               downloadHref={chromeDownloadHref}
               downloadFilename={chromeDownloadFilename}
+              downloadReferrerPolicy={chromeDownloadReferrerPolicy}
             />
           ) : undefined
         }
@@ -2233,6 +2240,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
                 noticeState={directDownloadState}
                 downloadHref={chromeDownloadHref}
                 downloadFilename={chromeDownloadFilename}
+                downloadReferrerPolicy={chromeDownloadReferrerPolicy}
               />
             )}
 
@@ -2863,6 +2871,7 @@ export const BerandaResultView: React.FC<BerandaResultViewProps> = React.memo(({
             noticeState={directDownloadState}
             downloadHref={chromeDownloadHref}
             downloadFilename={chromeDownloadFilename}
+            downloadReferrerPolicy={chromeDownloadReferrerPolicy}
           />
         )}
       </div>

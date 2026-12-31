@@ -66,6 +66,9 @@ import {
 } from './services/notifications.ts';
 import { ensureFaststartMp4Blob } from './utils/mp4Compat.ts';
 import {
+  isDirectCdnVideoUrl,
+  isSignedUrlExpired,
+  probeDirectCdnAttachment,
   createDownloadToken,
   readDownloadTokenCookie,
   clearDownloadTokenCookie,
@@ -176,6 +179,7 @@ export default function App() {
   const [completedLabel, setCompletedLabel] = useState<string>('');
   const [chromeDownloadHref, setChromeDownloadHref] = useState<string | null>(null);
   const [chromeDownloadFilename, setChromeDownloadFilename] = useState<string | null>(null);
+  const [chromeDownloadReferrerPolicy, setChromeDownloadReferrerPolicy] = useState<ReferrerPolicy | undefined>(undefined);
   const [hasTriggeredDownload, setHasTriggeredDownload] = useState<boolean>(false);
   const [directDownloadNotice, setDirectDownloadNotice] = useState<string | null>(null);
   const [directDownloadState, setDirectDownloadState] = useState<'idle' | 'pending' | 'confirmed' | 'timeout'>('idle');
@@ -1517,6 +1521,7 @@ export default function App() {
     setDownloadStatusText('');
     setChromeDownloadHref(null);
     setChromeDownloadFilename(null);
+    setChromeDownloadReferrerPolicy(undefined);
     setHasTriggeredDownload(false);
     setDirectDownloadNotice(null);
     setDirectDownloadState('idle');
@@ -1524,10 +1529,12 @@ export default function App() {
     activeDownloadTokenRef.current = null;
   }, []);
 
-  // Immediately hand a single file download off to Chrome/browser's native Download Manager
-  // without buffering bytes in JS memory or leaving the Preview screen.
-  // Only records 'berhasil' in local & admin history after /api/proxy-download confirms
-  // a real binary attachment response via the dlToken cookie.
+  // Two-stage native browser download (stays right on Preview, zero JS blob buffering):
+  //   Stage 1: Direct CDN download when the CDN responds directly to the user's browser
+  //            with verified binary media + attachment disposition (fastest, bypasses server IP blocks).
+  //   Stage 2: Automatic fallback to /api/proxy-download with dlToken confirmation cookie
+  //            (handles Referer/Cookie/mux/transcode/CORS/403).
+  // Only records 'berhasil' in local & admin history after real download confirmation.
   const dispatchBrowserFileDownload = ({
     media,
     targetFormat,
@@ -1551,12 +1558,13 @@ export default function App() {
   }) => {
     const dlToken = createDownloadToken();
     const baseProxyHref = buildProxyHref(resolvedUrl, filename, media, false, trackOverride, targetFormat);
-    const downloadHref = `${baseProxyHref}&dlToken=${encodeURIComponent(dlToken)}`;
+    const proxyDownloadHref = `${baseProxyHref}&dlToken=${encodeURIComponent(dlToken)}`;
     const displayRes = targetFormat.resolution || ext.toUpperCase();
 
     activeDownloadTokenRef.current = dlToken;
-    setChromeDownloadHref(downloadHref);
+    setChromeDownloadHref(proxyDownloadHref);
     setChromeDownloadFilename(filename);
+    setChromeDownloadReferrerPolicy('no-referrer');
     setHasTriggeredDownload(true);
     setDirectDownloadState('pending');
     setDirectDownloadNotice(`Menyiapkan unduhan di browser (${displayRes})...`);
@@ -1570,101 +1578,148 @@ export default function App() {
     const effectiveDuration = trackOverride?.duration || media.duration || 0;
     const effectiveDurationFmt = trackOverride?.durationFormatted || media.durationFormatted || formatDuration(effectiveDuration);
 
-    // Clear any stale cookie for this token before triggering
-    clearDownloadTokenCookie(dlToken);
+    const recordSuccess = (customNotice?: string) => {
+      if (activeDownloadTokenRef.current === dlToken) {
+        setDirectDownloadState('confirmed');
+        setDirectDownloadNotice(customNotice || noticeLabel || `Unduhan dimulai di browser (${displayRes})`);
+      }
 
-    // Trigger native browser download (stays right on Preview, no JS blob buffering)
-    triggerNativeBrowserDownload(downloadHref, filename);
+      void saveDownloadedMedia({
+        sourceUrl: media.url,
+        platform: media.platform,
+        title: effectiveTitle,
+        author: effectiveAuthor,
+        artist: effectiveAuthor,
+        album: trackOverride?.album || media.album,
+        thumbnail: effectiveThumb,
+        duration: effectiveDuration,
+        durationFormatted: effectiveDurationFmt,
+        quality: targetFormat.quality || targetFormat.resolution || 'Original',
+        resolution: targetFormat.resolution || ext.toUpperCase(),
+        mediaType: targetFormat.type,
+        extension: ext as any,
+        filename,
+        filesize: filesizeLabel || targetFormat.filesize || 'Browser Download',
+        filesizeBytes: targetFormat.filesizeBytes || 0,
+        downloadUrl: resolvedUrl,
+        songInfo: media.songInfo
+      })
+        .then(() => loadHistory())
+        .catch(() => {});
 
-    // Poll confirmation cookie emitted by /api/proxy-download right before sending real binary bytes
-    const startedAt = Date.now();
-    const maxWaitMs = 45000;
-    const intervalId = window.setInterval(() => {
-      const cookieVal = readDownloadTokenCookie(dlToken);
-      if (cookieVal !== null) {
-        window.clearInterval(intervalId);
-        downloadPollTimersRef.current.delete(intervalId);
-        clearDownloadTokenCookie(dlToken);
+      void logDownloadActivity({
+        platform: media.platform,
+        url: media.url,
+        resolution: targetFormat.resolution || targetFormat.quality || ext.toUpperCase(),
+        status: 'berhasil',
+        mediaType: targetFormat.type,
+        title: effectiveTitle
+      });
 
-        if (cookieVal === 'ok') {
-          if (activeDownloadTokenRef.current === dlToken) {
-            setDirectDownloadState('confirmed');
-            setDirectDownloadNotice(
-              noticeLabel || `Unduhan dimulai di browser (${displayRes})`
-            );
+      onResult?.(true);
+    };
+
+    const runProxyStage = (usedFallback: boolean) => {
+      if (activeDownloadTokenRef.current === dlToken) {
+        setChromeDownloadHref(proxyDownloadHref);
+        setChromeDownloadFilename(filename);
+        setChromeDownloadReferrerPolicy('no-referrer');
+        setDirectDownloadState('pending');
+        setDirectDownloadNotice(
+          usedFallback
+            ? `Mengalihkan ke server cadangan (${displayRes})...`
+            : `Menyiapkan unduhan di browser (${displayRes})...`
+        );
+      }
+
+      // Clear any stale cookie for this token before triggering
+      clearDownloadTokenCookie(dlToken);
+
+      // Trigger native browser download through /api/proxy-download
+      triggerNativeBrowserDownload(proxyDownloadHref, filename, { referrerPolicy: 'no-referrer' });
+
+      // Poll confirmation cookie emitted by /api/proxy-download right before sending real binary bytes
+      const startedAt = Date.now();
+      const maxWaitMs = 55000;
+      const intervalId = window.setInterval(() => {
+        const cookieVal = readDownloadTokenCookie(dlToken);
+        if (cookieVal !== null) {
+          window.clearInterval(intervalId);
+          downloadPollTimersRef.current.delete(intervalId);
+          clearDownloadTokenCookie(dlToken);
+
+          if (cookieVal === 'ok') {
+            recordSuccess();
+            return;
           }
 
-          void saveDownloadedMedia({
-            sourceUrl: media.url,
-            platform: media.platform,
-            title: effectiveTitle,
-            author: effectiveAuthor,
-            artist: effectiveAuthor,
-            album: trackOverride?.album || media.album,
-            thumbnail: effectiveThumb,
-            duration: effectiveDuration,
-            durationFormatted: effectiveDurationFmt,
-            quality: targetFormat.quality || targetFormat.resolution || 'Original',
-            resolution: targetFormat.resolution || ext.toUpperCase(),
-            mediaType: targetFormat.type,
-            extension: ext as any,
-            filename,
-            filesize: filesizeLabel || targetFormat.filesize || 'Browser Download',
-            filesizeBytes: targetFormat.filesizeBytes || 0,
-            downloadUrl: resolvedUrl,
-            songInfo: media.songInfo
-          })
-            .then(() => loadHistory())
-            .catch(() => {});
+          const errMsg = cookieVal.startsWith('err:')
+            ? cookieVal.slice(4).trim() || 'Gagal mengunduh berkas dari server sumber.'
+            : 'Gagal mengunduh berkas dari server sumber.';
+
+          if (activeDownloadTokenRef.current === dlToken) {
+            setDirectDownloadNotice(null);
+            setDirectDownloadState('idle');
+            setErrorMessage(errMsg);
+          }
 
           void logDownloadActivity({
             platform: media.platform,
             url: media.url,
             resolution: targetFormat.resolution || targetFormat.quality || ext.toUpperCase(),
-            status: 'berhasil',
+            status: 'gagal',
             mediaType: targetFormat.type,
             title: effectiveTitle
           });
 
-          onResult?.(true);
+          onResult?.(false, errMsg);
           return;
         }
 
-        const errMsg = cookieVal.startsWith('err:')
-          ? cookieVal.slice(4).trim() || 'Gagal mengunduh berkas dari server sumber.'
-          : 'Gagal mengunduh berkas dari server sumber.';
-
-        if (activeDownloadTokenRef.current === dlToken) {
-          setDirectDownloadNotice(null);
-          setDirectDownloadState('idle');
-          setErrorMessage(errMsg);
+        if (Date.now() - startedAt >= maxWaitMs) {
+          window.clearInterval(intervalId);
+          downloadPollTimersRef.current.delete(intervalId);
+          if (activeDownloadTokenRef.current === dlToken) {
+            setDirectDownloadState('timeout');
+            setDirectDownloadNotice('Jika unduhan belum muncul otomatis, ketuk "Unduh manual".');
+          }
+          onResult?.(false, 'Konfirmasi unduhan belum diterima dari browser.');
         }
+      }, 250);
 
-        void logDownloadActivity({
-          platform: media.platform,
-          url: media.url,
-          resolution: targetFormat.resolution || targetFormat.quality || ext.toUpperCase(),
-          status: 'gagal',
-          mediaType: targetFormat.type,
-          title: effectiveTitle
+      downloadPollTimersRef.current.add(intervalId);
+    };
+
+    const canTryDirectCdn =
+      media.platform !== 'spotify' &&
+      !targetFormat.dashAudioUrl &&
+      !/\.(?:m3u8|mpd)(?:[?#]|$)/i.test(resolvedUrl) &&
+      isDirectCdnVideoUrl(resolvedUrl) &&
+      !isSignedUrlExpired(resolvedUrl);
+
+    if (!canTryDirectCdn) {
+      runProxyStage(false);
+      return;
+    }
+
+    // Stage 1: verify direct CDN attachment download from the user's own browser first
+    void probeDirectCdnAttachment(resolvedUrl, 4000).then((probe) => {
+      if (probe.ok && probe.isAttachment) {
+        if (activeDownloadTokenRef.current === dlToken) {
+          setChromeDownloadHref(resolvedUrl);
+          setChromeDownloadFilename(filename);
+          setChromeDownloadReferrerPolicy(probe.referrerPolicy);
+        }
+        triggerNativeBrowserDownload(resolvedUrl, filename, {
+          referrerPolicy: probe.referrerPolicy,
+          allowDirectIframe: true
         });
-
-        onResult?.(false, errMsg);
+        recordSuccess(noticeLabel || `Unduhan langsung dimulai di browser (${displayRes})`);
         return;
       }
-
-      if (Date.now() - startedAt >= maxWaitMs) {
-        window.clearInterval(intervalId);
-        downloadPollTimersRef.current.delete(intervalId);
-        if (activeDownloadTokenRef.current === dlToken) {
-          setDirectDownloadState('timeout');
-          setDirectDownloadNotice('Jika unduhan belum muncul otomatis, ketuk "Unduh manual".');
-        }
-        onResult?.(false, 'Konfirmasi unduhan belum diterima dari browser.');
-      }
-    }, 250);
-
-    downloadPollTimersRef.current.add(intervalId);
+      // Stage 2: seamless proxy fallback if direct CDN is blocked, expired, non-attachment, or unreachable
+      runProxyStage(true);
+    });
   };
 
   // Re-resolve a fresh direct CDN URL (tiny JSON response only, zero video bytes proxied)
@@ -4382,6 +4437,7 @@ export default function App() {
                 onDownloadAllPhotosZip={handleExecuteActualDownload}
                 chromeDownloadHref={chromeDownloadHref}
                 chromeDownloadFilename={chromeDownloadFilename}
+                chromeDownloadReferrerPolicy={chromeDownloadReferrerPolicy}
                 onFinishNow={finishInstantDownloadReset}
                 onCancelDownload={handleCancelDownload}
                 onBackToHome={handleBackFromPreview}
