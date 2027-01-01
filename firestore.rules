@@ -58,7 +58,7 @@ service cloud.firestore {
 
     function isValidDownloadActivity(data) {
       return data.keys().hasAll(['platform', 'url', 'resolution', 'status', 'mediaType', 'visitorId', 'timestamp']) &&
-        data.keys().hasOnly(['platform', 'url', 'resolution', 'status', 'mediaType', 'title', 'visitorId', 'timestamp', 'createdAt']) &&
+        data.keys().hasOnly(['platform', 'url', 'resolution', 'status', 'mediaType', 'title', 'detail', 'visitorId', 'timestamp', 'createdAt']) &&
         data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 30 &&
         data.platform.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.url is string && data.url.size() >= 1 && data.url.size() <= 1000 &&
@@ -67,6 +67,7 @@ service cloud.firestore {
         data.status in ['berhasil', 'gagal'] &&
         data.mediaType in ['video', 'audio', 'photos', 'file'] &&
         (!('title' in data) || (data.title is string && data.title.size() <= 200)) &&
+        (!('detail' in data) || (data.detail is string && data.detail.size() <= 1000)) &&
         data.visitorId is string && data.visitorId.size() >= 1 && data.visitorId.size() <= 64 &&
         data.visitorId.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.timestamp == request.time &&

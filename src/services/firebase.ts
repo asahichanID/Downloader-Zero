@@ -189,6 +189,7 @@ export interface DownloadActivityRecord {
   status: 'berhasil' | 'gagal';
   mediaType: 'video' | 'audio' | 'photos' | 'file';
   title: string;
+  detail?: string;
   visitorId: string;
   createdAtMs: number;
 }
@@ -562,6 +563,7 @@ function mapRestActivityDocument(docData: any): DownloadActivityRecord | null {
     status: decodeFirestoreString(f.status, 'berhasil') === 'gagal' ? 'gagal' : 'berhasil',
     mediaType: mType === 'audio' || mType === 'photos' || mType === 'file' ? mType : 'video',
     title: decodeFirestoreString(f.title, ''),
+    detail: decodeFirestoreString(f.detail, ''),
     visitorId: decodeFirestoreString(f.visitorId, ''),
     createdAtMs: decodeFirestoreTimestampMs(f.timestamp || f.createdAt, docData.createTime)
   };
@@ -667,37 +669,47 @@ async function logDownloadActivityRest(payload: {
   status: 'berhasil' | 'gagal';
   mediaType: 'video' | 'audio' | 'photos' | 'file';
   title: string;
+  detail?: string;
   visitorId: string;
 }): Promise<void> {
   const docId = generateFirestoreId();
   const docName = `projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/download_activities/${docId}`;
-  const res = await fetch(`${FIRESTORE_REST_BASE}:commit`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      writes: [
-        {
-          update: {
-            name: docName,
-            fields: {
-              platform: { stringValue: payload.platform },
-              url: { stringValue: payload.url },
-              resolution: { stringValue: payload.resolution },
-              status: { stringValue: payload.status },
-              mediaType: { stringValue: payload.mediaType },
-              title: { stringValue: payload.title },
-              visitorId: { stringValue: payload.visitorId }
-            }
-          },
-          updateTransforms: [
-            { fieldPath: 'timestamp', setToServerValue: 'REQUEST_TIME' },
-            { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }
-          ],
-          currentDocument: { exists: false }
-        }
-      ]
-    })
-  });
+  const writeActivity = async (includeDetail: boolean) => {
+    const fields: Record<string, { stringValue: string }> = {
+      platform: { stringValue: payload.platform },
+      url: { stringValue: payload.url },
+      resolution: { stringValue: payload.resolution },
+      status: { stringValue: payload.status },
+      mediaType: { stringValue: payload.mediaType },
+      title: { stringValue: payload.title },
+      visitorId: { stringValue: payload.visitorId }
+    };
+    if (includeDetail && payload.detail) {
+      fields.detail = { stringValue: payload.detail };
+    }
+    return await fetch(`${FIRESTORE_REST_BASE}:commit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        writes: [
+          {
+            update: { name: docName, fields },
+            updateTransforms: [
+              { fieldPath: 'timestamp', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }
+            ],
+            currentDocument: { exists: false }
+          }
+        ]
+      })
+    });
+  };
+
+  let res = await writeActivity(Boolean(payload.detail));
+  if (res.status === 403 && payload.detail) {
+    // Graceful fallback if older firestore.rules are still active on the remote project
+    res = await writeActivity(false);
+  }
   if (!res.ok) {
     throw new Error(`Activity commit HTTP ${res.status}`);
   }
@@ -1078,6 +1090,7 @@ export interface LogDownloadActivityInput {
   status: 'berhasil' | 'gagal';
   mediaType?: 'video' | 'audio' | 'photos' | 'file';
   title?: string;
+  detail?: string;
 }
 
 /**
@@ -1098,20 +1111,34 @@ export async function logDownloadActivity(input: LogDownloadActivityInput): Prom
         ? input.mediaType
         : 'video';
     const cleanTitle = String(input.title || '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 200);
+    const cleanDetail = String(input.detail || '').replace(/[\x00-\x09\x0b-\x1f\x7f]/g, '').trim().slice(0, 1000);
+
+    const buildDocPayload = (includeDetail: boolean) => ({
+      platform: cleanPlatform,
+      url: cleanUrl,
+      resolution: cleanResolution,
+      status: cleanStatus,
+      mediaType: cleanMediaType,
+      title: cleanTitle,
+      ...(includeDetail && cleanDetail ? { detail: cleanDetail } : {}),
+      visitorId,
+      timestamp: serverTimestamp(),
+      createdAt: serverTimestamp()
+    });
 
     if (db) {
       try {
-        await addDoc(collection(db, 'download_activities'), {
-          platform: cleanPlatform,
-          url: cleanUrl,
-          resolution: cleanResolution,
-          status: cleanStatus,
-          mediaType: cleanMediaType,
-          title: cleanTitle,
-          visitorId,
-          timestamp: serverTimestamp(),
-          createdAt: serverTimestamp()
-        });
+        try {
+          await addDoc(collection(db, 'download_activities'), buildDocPayload(Boolean(cleanDetail)));
+        } catch (writeErr: any) {
+          const code = String(writeErr?.code || '');
+          if (cleanDetail && (code === 'permission-denied' || code === 'invalid-argument')) {
+            // Graceful fallback if older firestore.rules are still active on the remote project
+            await addDoc(collection(db, 'download_activities'), buildDocPayload(false));
+          } else {
+            throw writeErr;
+          }
+        }
 
         // Atomic increment(1) on stats/total — keeps totalViews untouched
         try {
@@ -1137,6 +1164,7 @@ export async function logDownloadActivity(input: LogDownloadActivityInput): Prom
             status: cleanStatus,
             mediaType: cleanMediaType,
             title: cleanTitle,
+            detail: cleanDetail,
             visitorId
           });
         } else {
@@ -1151,6 +1179,7 @@ export async function logDownloadActivity(input: LogDownloadActivityInput): Prom
         status: cleanStatus,
         mediaType: cleanMediaType,
         title: cleanTitle,
+        detail: cleanDetail,
         visitorId
       });
     }
@@ -1239,6 +1268,7 @@ export function subscribeDownloadActivities(
               ? d.mediaType
               : 'video',
           title: String(d.title || ''),
+          detail: String(d.detail || ''),
           visitorId: String(d.visitorId || ''),
           createdAtMs
         };

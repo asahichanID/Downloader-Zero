@@ -17,7 +17,10 @@ import {
   Loader2,
   ShieldAlert,
   LogIn,
-  Megaphone
+  Megaphone,
+  Copy,
+  Check,
+  X
 } from 'lucide-react';
 import { AdminUpdatesManager } from './AdminUpdatesManager.tsx';
 import {
@@ -115,6 +118,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = React.memo(({
   const [statsError, setStatsError] = useState<string | null>(null);
 
   const [activities, setActivities] = useState<DownloadActivityRecord[]>([]);
+  const [selectedActivityDetail, setSelectedActivityDetail] = useState<DownloadActivityRecord | null>(null);
+  const [copiedDetail, setCopiedDetail] = useState(false);
   const [activitiesLoading, setActivitiesLoading] = useState<boolean>(true);
   const [activitiesError, setActivitiesError] = useState<string | null>(null);
   const [filter, setFilter] = useState<ActivityFilter>('all');
@@ -633,11 +638,18 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = React.memo(({
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCopiedDetail(false);
+                          setSelectedActivityDetail(item);
+                        }}
+                        title={isSuccess ? 'Lihat detail & salin info' : 'Lihat detail error & salin'}
+                        aria-label={isSuccess ? 'Lihat detail unduhan berhasil' : 'Lihat detail error unduhan gagal'}
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border cursor-pointer active:scale-95 transition-all ${
                           isSuccess
-                            ? 'bg-emerald-100 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30'
-                            : 'bg-red-100 dark:bg-red-500/15 text-red-700 dark:text-red-300 border-red-200 dark:border-red-500/30'
+                            ? 'bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30'
+                            : 'bg-red-100 hover:bg-red-200 dark:bg-red-500/15 dark:hover:bg-red-500/25 text-red-700 dark:text-red-300 border-red-200 dark:border-red-500/30'
                         }`}
                       >
                         {isSuccess ? (
@@ -646,7 +658,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = React.memo(({
                           <XCircle className="w-3 h-3" />
                         )}
                         <span>{isSuccess ? 'Berhasil' : 'Gagal'}</span>
-                      </span>
+                      </button>
 
                       <button
                         type="button"
@@ -777,6 +789,158 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = React.memo(({
           </div>
         </div>
       )}
+
+      {/* Activity Detail Modal (click "Berhasil" / "Gagal" badge) */}
+      {selectedActivityDetail && (() => {
+        const isSuccess = selectedActivityDetail.status === 'berhasil';
+        const detailBody =
+          selectedActivityDetail.detail?.trim() ||
+          (isSuccess
+            ? 'Unduhan tercatat berhasil. Tidak ada catatan tambahan pada log ini.'
+            : 'Tidak ada detail error tambahan yang tercatat pada log ini.');
+        const fullCopyText = [
+          `Status: ${isSuccess ? 'Berhasil' : 'Gagal'}`,
+          `Platform: ${formatPlatformName(selectedActivityDetail.platform)}`,
+          `Resolusi: ${selectedActivityDetail.resolution}`,
+          `Waktu: ${formatActivityTime(selectedActivityDetail.createdAtMs)}`,
+          `Visitor: ${formatVisitorTag(selectedActivityDetail.visitorId)}`,
+          ...(selectedActivityDetail.title ? [`Judul: ${selectedActivityDetail.title}`] : []),
+          `URL: ${selectedActivityDetail.url}`,
+          `${isSuccess ? 'Detail' : 'Error'}: ${detailBody}`
+        ].join('\n');
+
+        const handleCopyDetail = async () => {
+          try {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+              await navigator.clipboard.writeText(fullCopyText);
+            } else {
+              throw new Error('clipboard-unavailable');
+            }
+          } catch {
+            try {
+              const ta = document.createElement('textarea');
+              ta.value = fullCopyText;
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              document.body.appendChild(ta);
+              ta.focus();
+              ta.select();
+              document.execCommand('copy');
+              ta.remove();
+            } catch {}
+          }
+          setCopiedDetail(true);
+          window.setTimeout(() => setCopiedDetail(false), 2000);
+        };
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="dz-activity-detail-title"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+            onClick={() => setSelectedActivityDetail(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full max-w-md dz-card rounded-2xl p-5 space-y-4 shadow-2xl border ${
+                isSuccess
+                  ? 'border-emerald-200 dark:border-emerald-500/30'
+                  : 'border-red-200 dark:border-red-500/30'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                      isSuccess
+                        ? 'bg-emerald-100 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-red-100 dark:bg-red-500/15 border-red-200 dark:border-red-500/30 text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {isSuccess ? <CheckCircle2 className="w-5 h-5" /> : <XCircle className="w-5 h-5" />}
+                  </div>
+                  <div className="min-w-0">
+                    <h3
+                      id="dz-activity-detail-title"
+                      className="text-base font-bold text-slate-900 dark:text-white leading-tight"
+                    >
+                      {isSuccess ? 'Detail Unduhan Berhasil' : 'Detail Error Unduhan'}
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                      {formatPlatformName(selectedActivityDetail.platform)} · {selectedActivityDetail.resolution} · {formatActivityTime(selectedActivityDetail.createdAtMs)}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedActivityDetail(null)}
+                  aria-label="Tutup detail"
+                  className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {selectedActivityDetail.title && (
+                  <div className="text-xs text-slate-700 dark:text-slate-200 bg-slate-100/80 dark:bg-[#050e24] border border-slate-200/80 dark:border-blue-900/50 rounded-xl px-3 py-2 break-words">
+                    <span className="font-bold text-slate-500 dark:text-slate-400 mr-1.5">Judul:</span>
+                    <span>{selectedActivityDetail.title}</span>
+                  </div>
+                )}
+
+                <div className="text-[11px] font-mono text-slate-700 dark:text-slate-200 bg-slate-100/80 dark:bg-[#050e24] border border-slate-200/80 dark:border-blue-900/50 rounded-xl px-3 py-2 break-all select-all">
+                  {selectedActivityDetail.url}
+                </div>
+
+                <div
+                  className={`rounded-xl border px-3 py-2.5 text-xs font-mono leading-relaxed whitespace-pre-wrap break-words select-all max-h-52 overflow-y-auto ${
+                    isSuccess
+                      ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-700/40 text-emerald-900 dark:text-emerald-200'
+                      : 'bg-red-50/80 dark:bg-red-950/30 border-red-200 dark:border-red-700/40 text-red-900 dark:text-red-200'
+                  }`}
+                >
+                  {detailBody}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setSelectedActivityDetail(null)}
+                  className="h-10 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs cursor-pointer transition-colors"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyDetail}
+                  className={`h-10 rounded-xl text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all ${
+                    copiedDetail
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : isSuccess
+                        ? 'bg-emerald-600 hover:bg-emerald-700'
+                        : 'bg-sky-600 hover:bg-sky-700'
+                  }`}
+                >
+                  {copiedDetail ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Tersalin!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>{isSuccess ? 'Salin Detail' : 'Salin Error'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
         </>
       )}
     </div>

@@ -1578,7 +1578,7 @@ export default function App() {
     const effectiveDuration = trackOverride?.duration || media.duration || 0;
     const effectiveDurationFmt = trackOverride?.durationFormatted || media.durationFormatted || formatDuration(effectiveDuration);
 
-    const recordSuccess = (customNotice?: string) => {
+    const recordSuccess = (customNotice?: string, detailText?: string) => {
       if (activeDownloadTokenRef.current === dlToken) {
         setDirectDownloadState('confirmed');
         setDirectDownloadNotice(customNotice || noticeLabel || `Unduhan dimulai di browser (${displayRes})`);
@@ -1613,7 +1613,8 @@ export default function App() {
         resolution: targetFormat.resolution || targetFormat.quality || ext.toUpperCase(),
         status: 'berhasil',
         mediaType: targetFormat.type,
-        title: effectiveTitle
+        title: effectiveTitle,
+        detail: detailText || customNotice || noticeLabel || `Unduhan berhasil dimulai di browser (${displayRes}).`
       });
 
       onResult?.(true);
@@ -1649,7 +1650,10 @@ export default function App() {
           clearDownloadTokenCookie(dlToken);
 
           if (cookieVal === 'ok') {
-            recordSuccess();
+            recordSuccess(
+              undefined,
+              `Unduhan melalui server proxy terkonfirmasi oleh browser (${displayRes}${usedFallback ? ', fallback dari CDN' : ''}).`
+            );
             return;
           }
 
@@ -1669,7 +1673,8 @@ export default function App() {
             resolution: targetFormat.resolution || targetFormat.quality || ext.toUpperCase(),
             status: 'gagal',
             mediaType: targetFormat.type,
-            title: effectiveTitle
+            title: effectiveTitle,
+            detail: errMsg
           });
 
           onResult?.(false, errMsg);
@@ -1714,7 +1719,10 @@ export default function App() {
           referrerPolicy: probe.referrerPolicy,
           allowDirectIframe: true
         });
-        recordSuccess(noticeLabel || `Unduhan langsung dimulai di browser (${displayRes})`);
+        recordSuccess(
+          noticeLabel || `Unduhan langsung dimulai di browser (${displayRes})`,
+          `Unduhan langsung dari CDN dimulai di browser (${displayRes}).`
+        );
         return;
       }
       // Stage 2: seamless proxy fallback if direct CDN is blocked, expired, non-attachment, or unreachable
@@ -2247,7 +2255,8 @@ export default function App() {
         resolution: mediaType === 'audio' ? `${selectedAudioQuality} kbps` : selectedVideoRes,
         status: 'gagal',
         mediaType,
-        title: ''
+        title: '',
+        detail: errMsg
       });
     } finally {
       setIsLoading(false);
@@ -2518,7 +2527,8 @@ export default function App() {
             resolution: targetFormat.resolution || targetFormat.quality || '-',
             status: 'gagal',
             mediaType: targetFormat.type,
-            title: mediaData.title || ''
+            title: mediaData.title || '',
+            detail: err?.message || String(err || 'Gagal mengunduh berkas.')
           });
           invalidateCacheForUrl(mediaData.url);
           if (url.trim() && url.trim() !== mediaData.url) {
@@ -2738,7 +2748,8 @@ export default function App() {
         resolution: targetFormat.resolution || targetFormat.quality || '-',
         status: 'gagal',
         mediaType: targetFormat.type,
-        title: mediaData.title || ''
+        title: mediaData.title || '',
+        detail: err?.message || String(err || 'Gagal menyiapkan pratinjau media.')
       });
       invalidateCacheForUrl(mediaData.url);
       if (url.trim() && url.trim() !== mediaData.url) {
@@ -3130,7 +3141,8 @@ export default function App() {
         resolution: targetFormat.resolution || targetFormat.quality || '-',
         status: 'gagal',
         mediaType: targetFormat.type,
-        title: displayTitle
+        title: displayTitle,
+        detail: err?.message || String(err || 'Gagal menyiapkan tautan unduhan.')
       });
       invalidateCacheForUrl(media.url);
       if (url.trim() && url.trim() !== media.url) {
@@ -3398,7 +3410,8 @@ export default function App() {
           resolution: `${total} Lagu ZIP`,
           status: 'gagal',
           mediaType: 'audio',
-          title: media.title || 'Playlist Spotify'
+          title: media.title || 'Playlist Spotify',
+          detail: err?.message || String(err || 'Gagal mengunduh playlist Spotify menjadi ZIP.')
         });
         setBerandaStage('preview');
         setDownloadProgress(0);
@@ -4069,7 +4082,8 @@ export default function App() {
           resolution: targetFormat.resolution || targetFormat.quality || (targetFormat.type === 'audio' ? `${selectedAudioQuality} kbps` : selectedVideoRes),
           status: 'gagal',
           mediaType: targetFormat.type,
-          title: media.title || ''
+          title: media.title || '',
+          detail: err?.message || String(err || 'Gagal mengunduh media.')
         });
         invalidateCacheForUrl(media.url);
         if (url.trim() && url.trim() !== media.url) {

@@ -2081,8 +2081,10 @@ export default async function handler(req: any, res: any) {
       if (/TimeoutError|AbortError|timed?\s*out|UND_ERR_HEADERS_TIMEOUT|UND_ERR_CONNECT_TIMEOUT/i.test(errMsg)) {
         return ' (waktu tunggu server sumber habis)';
       }
-      if (status >= 500) return ` (HTTP ${status})`;
-      return '';
+      if (/ENOTFOUND|EAI_AGAIN/i.test(errMsg)) return ' (domain server sumber tidak ditemukan)';
+      if (/ECONNREFUSED|ECONNRESET|fetch failed|ERR_TLS|CERT_/i.test(errMsg)) return ' (koneksi ke server sumber terputus)';
+      if (status >= 400) return ` (HTTP ${status})`;
+      return ' (koneksi sumber gagal)';
     };
 
     if (!remoteRes || !remoteRes.ok || !remoteRes.body) {
